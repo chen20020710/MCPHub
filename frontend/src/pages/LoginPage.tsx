@@ -537,6 +537,18 @@ const LoginPage: React.FC = () => {
                       {t('captcha.label')}
                     </label>
                     <div className="flex items-center gap-2">
+                      <input
+                        id="captcha"
+                        name="captchaCode"
+                        type="text"
+                        autoComplete="off"
+                        maxLength={8}
+                        className="hub-input flex-1 hub-mono"
+                        style={{ letterSpacing: '0.2em' }}
+                        placeholder={t('captcha.placeholder')}
+                        value={captchaCode}
+                        onChange={(e) => setCaptchaCode(e.target.value)}
+                      />
                       <button
                         type="button"
                         onClick={loadCaptcha}
@@ -550,18 +562,6 @@ const LoginPage: React.FC = () => {
                           cursor: 'pointer',
                         }}
                         dangerouslySetInnerHTML={captcha.svg ? { __html: captcha.svg } : undefined}
-                      />
-                      <input
-                        id="captcha"
-                        name="captchaCode"
-                        type="text"
-                        autoComplete="off"
-                        maxLength={8}
-                        className="hub-input flex-1 hub-mono"
-                        style={{ letterSpacing: '0.2em' }}
-                        placeholder={t('captcha.placeholder')}
-                        value={captchaCode}
-                        onChange={(e) => setCaptchaCode(e.target.value)}
                       />
                     </div>
                   </div>
