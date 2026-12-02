@@ -1,14 +1,22 @@
-# MCPHub
+# MCPHub Gateway
 
-An MCP (Model Context Protocol) gateway and management platform — a fork of
-[samanhappy/mcphub](https://github.com/samanhappy/mcphub) with additional
-enterprise-grade security and observability features.
+An MCP (Model Context Protocol) gateway and management platform, and a
+**secondary development (fork) product of mcphub-gateway / MCPHub** with
+additional enterprise-grade security and observability features.
+
+| | |
+| --- | --- |
+| **Current version** | `v1.0.0` (this fork) |
+| **Upstream base** | MCPHub `v1.3.4` — [samanhappy/mcphub](https://github.com/samanhappy/mcphub) |
+| **Repository** | [chen20020710/MCPHub](https://github.com/chen20020710/MCPHub) |
+| **Maintenance** | Actively maintained fork with its own release line |
 
 MCPHub lets you aggregate multiple MCP servers behind a single gateway, expose
 them through a unified OpenAPI-compatible `/mcp` endpoint, manage API keys, and
-observe every tool call. This fork adds multi-factor authentication, a login
-captcha with configurable IP banning, file-backed call activity logging with
-rich filtering, and an interactive tool playground.
+observe every tool call. This fork builds on the upstream gateway and adds
+multi-factor authentication, a login captcha with configurable IP banning,
+file-backed call activity logging with rich filtering, and an interactive tool
+playground — see [Added in this fork](#added-in-this-fork) below.
 
 ## ✨ Features
 
@@ -37,6 +45,14 @@ rich filtering, and an interactive tool playground.
    parameters through an auto-generated form (derived from the tool's input schema), run the
    call, and inspect the formatted output. Every playground call is also written to the activity
    log.
+
+### Version history
+
+Current fork release: **`v1.0.0`** (upstream base: MCPHub `v1.3.4`).
+
+| Version | Highlights |
+| --- | --- |
+| `v1.0.0` | Initial secondary-development release: TOTP multi-factor authentication, login captcha with configurable per-IP brute-force ban, file-backed activity log (input/output, credential and minute-precise time filtering), MCP Playground, captcha input/image layout, and MFA login reliability fixes. |
 
 ## 🧱 Tech Stack
 
