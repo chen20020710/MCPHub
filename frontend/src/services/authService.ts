@@ -34,6 +34,13 @@ export const login = async (credentials: LoginCredentials): Promise<AuthResponse
       return response;
     }
 
+    // Password step passed but TOTP MFA is still required. This is not a
+    // failure: pass the challenge through so the login page can show the
+    // second-factor form instead of reporting "unable to sign in".
+    if (response.success && response.mfaRequired) {
+      return response;
+    }
+
     return {
       ...response,
       success: false,

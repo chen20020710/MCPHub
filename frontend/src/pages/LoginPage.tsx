@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { BookOpen, AlertCircle, KeyRound } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { getToken, verifyLoginMfa, getCaptchaChallenge } from '../services/authService';
+import { getToken, getCaptchaChallenge } from '../services/authService';
 import type { CaptchaChallenge } from '../types';
 import { getPublicConfig } from '../services/configService';
 import { createBetterAuthClient, startOidcLogin } from '../services/betterAuthClient';
@@ -59,7 +59,7 @@ const LoginPage: React.FC = () => {
   const [captcha, setCaptcha] = useState<CaptchaChallenge | null>(null);
   const [captchaCode, setCaptchaCode] = useState('');
   const [banSeconds, setBanSeconds] = useState<number | null>(null);
-  const { login, loginWithPasskey, register, auth } = useAuth();
+  const { login, loginWithMfa, loginWithPasskey, register, auth } = useAuth();
   const [passkeySupport] = useState(passkeysSupported);
   const location = useLocation();
   const navigate = useNavigate();
@@ -298,7 +298,7 @@ const LoginPage: React.FC = () => {
     setError(null);
     setLoading(true);
     try {
-      const result = await verifyLoginMfa(mfaToken, mfaCode.trim());
+      const result = await loginWithMfa(mfaToken, mfaCode.trim());
       if (result.success) {
         redirectAfterLogin();
         return;

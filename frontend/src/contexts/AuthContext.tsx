@@ -20,12 +20,14 @@ const AuthContext = createContext<{
     password: string,
     extra?: { captchaId?: string; captchaCode?: string },
   ) => Promise<AuthResponse>;
+  loginWithMfa: (mfaToken: string, code: string) => Promise<AuthResponse>;
   loginWithPasskey: () => Promise<PasskeySignInResult>;
   register: (username: string, password: string, isAdmin?: boolean) => Promise<boolean>;
   logout: () => void;
 }>({
   auth: initialState,
   login: async () => ({ success: false }),
+  loginWithMfa: async () => ({ success: false }),
   loginWithPasskey: async () => ({ success: false }),
   register: async () => false,
   logout: () => {},
@@ -177,6 +179,33 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   };
 
+  // Complete the second login step (TOTP) and mark the session authenticated.
+  // Without this the token would be stored but the app would still believe the
+  // user is signed out, bouncing them back to the login page.
+  const loginWithMfa = async (mfaToken: string, code: string): Promise<AuthResponse> => {
+    try {
+      const response = await authService.verifyLoginMfa(mfaToken, code);
+
+      if (response.success && response.user) {
+        setAuth({
+          isAuthenticated: true,
+          loading: false,
+          user: response.user,
+          error: null,
+        });
+        return response;
+      }
+
+      return {
+        ...response,
+        success: false,
+        message: response.message || 'MFA verification failed',
+      };
+    } catch (error) {
+      return { success: false, message: error instanceof Error ? error.message : undefined };
+    }
+  };
+
   // Passkey login function. A dismissed browser prompt leaves the auth state untouched.
   const loginWithPasskey = async (): Promise<PasskeySignInResult> => {
     const result = await signInWithPasskey();
@@ -236,7 +265,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   return (
-    <AuthContext.Provider value={{ auth, login, loginWithPasskey, register, logout }}>
+    <AuthContext.Provider value={{ auth, login, loginWithMfa, loginWithPasskey, register, logout }}>
       {children}
     </AuthContext.Provider>
   );
