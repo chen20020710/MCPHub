@@ -1,0 +1,31 @@
+.git
+.github
+
+node_modules
+frontend/node_modules
+.pnpm-store
+
+dist
+frontend/dist
+coverage
+
+.DS_Store
+.env
+.env.*
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+.idea
+.vscode
+
+# Local personal credential storage and encryption keys
+*.credentials.json
+*.credentials.json.*.tmp
+*.credentials.key
+*.credentials.key.*.tmp
+
+# Runtime state (staging ledger, uploads, DB files) never belongs in the image.
+data/

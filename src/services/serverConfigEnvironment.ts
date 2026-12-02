@@ -1,0 +1,34 @@
+import { expandEnvVars, replaceEnvVars } from '../config/index.js';
+import { getUserDao } from '../dao/index.js';
+import { hasCredentialTemplate } from '../utils/credentialTemplate.js';
+import { validateAuthorizationParams } from '../utils/oauthAuthorizationParams.js';
+import type { ServerConfig } from '../types/index.js';
+
+/** PATH given to stdio children: the inherited PATH with its references expanded. */
+export const resolveStdioPath = (): string => expandEnvVars(process.env.PATH as string) || '';
+
+/** Ownerless operator configuration is trusted; missing owners fail closed. */
+export const getServerEnvironment = async (
+  config: ServerConfig,
+): Promise<Record<string, string>> => {
+  const trusted =
+    !config.owner || (await getUserDao().findByUsername(config.owner))?.isAdmin === true;
+  const source = trusted ? process.env : {};
+  return {
+    ...(source as Record<string, string>),
+    ...(hasCredentialTemplate(config) ? config.env : replaceEnvVars(config.env || {}, source)),
+  };
+};
+
+export const expandServerConfig = async <T extends ServerConfig>(config: T): Promise<T> => {
+  const { owner, visibility, sharedWithUsers, sharedWithUserGroups, ...transportConfig } = config;
+  validateAuthorizationParams(config.oauth?.authorizationParams);
+  // Authorization metadata is literal and must never be controlled by expansion values.
+  return {
+    ...replaceEnvVars(transportConfig, await getServerEnvironment(config)),
+    owner,
+    visibility,
+    sharedWithUsers,
+    sharedWithUserGroups,
+  } as T;
+};

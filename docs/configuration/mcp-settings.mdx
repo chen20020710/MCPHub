@@ -1,0 +1,1017 @@
+---
+title: 'MCP Settings Configuration'
+description: 'Configure MCP servers and their settings for MCPHub'
+---
+
+# MCP Settings Configuration
+
+This guide explains how to configure MCP servers in MCPHub using the `mcp_settings.json` file and related configurations.
+
+## Configuration Files Overview
+
+MCPHub uses several configuration files:
+
+- **`mcp_settings.json`**: Your personal configuration of active MCP servers and system config
+- **`servers.json`**: Metadata cataloging hundreds of available MCP servers
+- **`.env`**: Environment variables and secrets
+
+## Basic MCP Settings Structure
+
+### mcp_settings.json
+
+```json
+{
+  "mcpServers": {
+    "server-name": {
+      "command": "command-to-run",
+      "args": ["arg1", "arg2"],
+      "env": {
+        "ENV_VAR": "value"
+      }
+    }
+  }
+}
+```
+
+### Example Configuration
+
+```json
+{
+  "mcpServers": {
+    "fetch": {
+      "command": "uvx",
+      "args": ["mcp-server-fetch"],
+      "env": {
+        "USER_AGENT": "MCPHub/1.0"
+      }
+    },
+    "playwright": {
+      "command": "npx",
+      "args": ["@playwright/mcp@latest", "--headless"]
+    },
+    "slack": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-slack"],
+      "env": {
+        "SLACK_BOT_TOKEN": "${SLACK_BOT_TOKEN}",
+        "SLACK_TEAM_ID": "${SLACK_TEAM_ID}"
+      },
+      "repositoryUrl": "https://github.com/modelcontextprotocol/servers",
+      "documentationUrl": "https://github.com/modelcontextprotocol/servers-archived/blob/main/src/slack/README.md"
+    }
+  }
+}
+```
+
+## Server Configuration Options
+
+A server entry has the shape `"<server-name>": ServerConfig`. The relevant fields depend on the transport, which is selected by `type`.
+
+### Top-level fields
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `type` | `"stdio" \| "sse" \| "streamable-http" \| "openapi"` | Recommended | Transport. Defaults to `stdio` when omitted but a `command` is provided. |
+| `enabled` | boolean | no | Defaults to `true`. Disabled servers stay in settings but are not connected. |
+| `owner` | string | no | Username that owns the entry. Defaults to the creating user or `admin`. Used for user-scoped routes (`/:user/mcp/...`). |
+| `visibility` | `"private" \| "group" \| "public"` | no | Runtime access for non-admin users. Defaults to `private`; `group` grants access to selected users and user-group members. |
+| `sharedWithUsers` | string[] | no | Local usernames allowed to discover and call a server whose `visibility` is `group`. Ignored for other visibility values. |
+| `sharedWithUserGroups` | string[] | no | Case-sensitive user-group names whose members can use this server when `visibility` is `group`. Administrators set `userGroups` on users through the user edit form or `PUT /api/users/:username`. Existing user-key and OAuth requests read current memberships. |
+| `description` | string | no | Free-form description displayed in the dashboard. |
+| `tags` | string[] | no | Labels for organizing the dashboard server list. Values are trimmed, compared case-insensitively, de-duplicated, and limited to 64 characters each. Tags are metadata only: they do not affect connections, MCP endpoints, or Groups. With database schema synchronization disabled, apply `docs/migrations/0009-server-tags.sql` before upgrading. |
+| `repositoryUrl` | string | no | Absolute `http(s)` URL of the server's source repository, shown as a link on the server card ([#1495](https://github.com/samanhappy/mcphub/issues/1495)). Metadata only: it does not affect connections, MCP endpoints, or Groups. With database schema synchronization disabled, apply `docs/migrations/0011-server-metadata-links.sql` before upgrading. |
+| `documentationUrl` | string | no | Absolute `http(s)` URL of the server's documentation, shown next to `repositoryUrl`. Same validation and limits as `repositoryUrl`. |
+| `options` | object | no | Per-server runtime options (see `src/types/index.ts`). |
+| `proxy` | object | no | Optional HTTP proxy settings (`url`, `noProxy`, etc.). |
+| `oauth` | object | no | Upstream OAuth client settings (used when the upstream server requires OAuth). |
+| `enableKeepAlive` | boolean | no | For `sse` / `streamable-http`: enable periodic health checks. Disconnected remote servers always retry automatically with exponential backoff and jitter (5 seconds to 5 minutes); this interval only controls health probes. |
+| `keepAliveInterval` | number | no | Health check interval in milliseconds. Defaults to `60000`. |
+| `perSessionClient` | boolean | no | Create a dedicated upstream client per downstream MCP session instead of sharing one connection across all sessions. Use for stateful servers like Playwright. See [Per-session client isolation](#per-session-client-isolation-stateful-servers). |
+| `tools`, `prompts`, `resources` | object | no | Per-item overrides: `{ "<name>": { "enabled": true, "description": "..." } }`, keyed by the bare upstream name or the server-prefixed name. A tool entry can also carry `hiddenParams`: top-level input parameters removed from the schema models receive and dropped from their calls (required ones are never hidden). `enabled` is required in every entry. Managed via the dashboard or the per-resource API endpoints. |
+
+### `type: "stdio"` (default)
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `command` | string | yes | Executable to spawn. |
+| `args` | string[] | no | Command-line arguments. |
+| `env` | object | no | Extra environment variables for the child process. `${ENV}` placeholders in values are expanded against the MCPHub process environment. |
+
+### `type: "sse"` or `type: "streamable-http"`
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `url` | string | yes | Upstream endpoint URL. |
+| `headers` | object | no | Static headers sent on every request. |
+| `passthroughHeaders` | string[] | no | Inbound HTTP header names to forward from the caller to the upstream server. |
+
+### `type: "openapi"`
+
+| Field | Type | Required | Description |
+| ----- | ---- | -------- | ----------- |
+| `openapi.url` | string | one of `url`/`schema` | URL of an OpenAPI document MCPHub will download. |
+| `openapi.schema` | object | one of `url`/`schema` | Inline OpenAPI document. |
+| `openapi.specSecurity` | object | no | Authentication for the spec download. Omit to reuse API authentication, or set `{ "type": "none" }` for a public spec. |
+| `headers` | object | no | Static headers applied to outbound calls. A spec download with `specSecurity.type: "none"` skips these headers. |
+| `openapi.passthroughHeaders` | string[] | no | Headers to forward from the caller. |
+
+The authoritative definition of every field is the `ServerConfig` type in [src/types/index.ts](src/types/index.ts) — consult it if you need behavior not described here.
+
+<Note>
+For a public spec and a protected API, select **None** under **Auth & Security → Specification download**. This skips API credentials and static headers during the download. Select **Use API authentication** to share the API credentials, or choose an authentication type to set separate credentials for the document. External `$ref`s are fetched without credentials and redirects are disabled. For a document with protected external `$ref`s, use `openapi.schema` to inline the document.
+</Note>
+
+#### Personal OAuth for OpenAPI
+
+Register an authorization-code client with your API provider and allow the MCPHub callback URL (for example, `https://hub.example.com/oauth/callback`). In the OpenAPI server form, choose **Personal OAuth** under **Security Type** and enter the client settings. You can also configure the client using JSON or the server API. Then have each user select **Connect** on that server in **Dashboard → Servers**. Request any scope your provider requires to issue a refresh token, such as `offline_access`.
+
+MCPHub stores tokens per user and refreshes them on expiry or once after an upstream 401. Personal tokens authenticate tool calls. Use `openapi.specSecurity` if the document itself requires credentials. For a downloaded spec, tool requests must target the spec URL's origin by default. If your API uses a separate origin, set `oauth.resource` to the API's resource URL. MCPHub also sends that URL as an OAuth resource indicator, so the provider must support it. An inline spec uses its server URL by default.
+
+```json
+{
+  "type": "openapi",
+  "openapi": { "url": "https://api.example.com/openapi.json" },
+  "oauth": {
+    "identityMode": "personal",
+    "clientId": "api-client",
+    "clientSecret": "your-client-secret",
+    "authorizationEndpoint": "https://login.example.com/authorize",
+    "tokenEndpoint": "https://login.example.com/token",
+    "scopes": ["api.read", "offline_access"]
+  }
+}
+```
+
+## Common MCP Server Examples
+
+### Web and API Servers
+
+#### Fetch Server
+
+```json
+{
+  "fetch": {
+    "command": "uvx",
+    "args": ["mcp-server-fetch"],
+    "env": {
+      "USER_AGENT": "MCPHub/1.0",
+      "MAX_REDIRECTS": "10"
+    }
+  }
+}
+```
+
+#### Web Scraping with Playwright
+
+```json
+{
+  "playwright": {
+    "command": "npx",
+    "args": ["@playwright/mcp@latest", "--headless"],
+    "timeout": 60000,
+    "env": {
+      "PLAYWRIGHT_BROWSERS_PATH": "/tmp/browsers"
+    }
+  }
+}
+```
+
+### Per-session client isolation (stateful servers)
+
+By default MCPHub keeps a **single** upstream connection per server and shares it
+across every downstream MCP session. For stateful servers this means all clients
+share the same state — with Playwright, for example, every session drives the same
+browser instance and its tabs.
+
+Set `perSessionClient: true` to make MCPHub open a **dedicated upstream client per
+downstream session** instead. Each session gets its own connection (and, for
+stdio servers, its own child process), created lazily on first tool call and torn
+down automatically when the session ends.
+
+<Note>
+`perSessionClient` is a **MCPHub-side** setting: it controls how many upstream
+connections MCPHub opens. It is distinct from Playwright MCP's own `--isolated`
+flag, which controls browser-profile isolation on the Playwright side. The two
+pair naturally — enable both for fully isolated browser sessions.
+</Note>
+
+```json
+{
+  "mcpServers": {
+    "playwright": {
+      "type": "streamable-http",
+      "url": "http://playwright-mcp:3000/mcp",
+      "perSessionClient": true
+    }
+  }
+}
+```
+
+Or with a locally spawned Playwright MCP using its `--isolated` flag:
+
+```json
+{
+  "mcpServers": {
+    "playwright": {
+      "command": "npx",
+      "args": ["@playwright/mcp@latest", "--headless", "--isolated"],
+      "perSessionClient": true
+    }
+  }
+}
+```
+
+<Tip>
+Enable `perSessionClient` for servers that hold per-session state or need
+[legacy tool-call elicitation forwarding](/api-reference/mcp-http#elicitation-forwarding).
+It multiplies upstream connections (and stdio child processes) by the number of
+concurrent sessions, so leave it off when neither feature is needed.
+</Tip>
+
+### Upstream protocol negotiation
+
+Streamable HTTP upstreams default to `protocolNegotiation: "auto"`. MCPHub probes
+`server/discover` and uses modern stateless HTTP when supported; legacy servers
+fall back to the existing handshake. HTTP probe timeouts and network or
+authentication failures can fail the connection rather than trigger fallback.
+To skip discovery for a known legacy endpoint, configure:
+
+```json
+{
+  "mcpServers": {
+    "legacy-gateway": {
+      "type": "streamable-http",
+      "url": "https://gateway.example.com/mcp",
+      "protocolNegotiation": "legacy"
+    }
+  }
+}
+```
+
+The optional field accepts `"auto"` or `"legacy"`. `"auto"` requires
+`type: "streamable-http"`; stdio and legacy SSE retain legacy negotiation.
+Configure this advanced option through settings JSON, JSON import or the server
+API; dashboard form edits and duplication preserve it. It is supported in both
+file and database storage, templates and declarative settings sync. Editing it
+reconnects the server. Shared, isolated and personal connections use the same
+policy, except isolated connections forwarding legacy elicitation remain legacy
+until a modern `input_required` bridge is available.
+
+Modern upstreams have no server-push stream. Lists are revalidated on relevant
+requests after their upstream TTL expires, with concurrent refreshes coalesced.
+Missing, zero or unusable TTLs and partial pages are revalidated on the next
+relevant request. Health checks remain opt-in via `enableKeepAlive`; modern
+connections probe `server/discover` over the network instead of `ping`.
+See the [compatibility matrix](/api-reference/mcp-http#protocol-compatibility).
+
+Shared remote SSE and Streamable HTTP servers retry in the background after a connection failure or a closed connection, even when health checks are disabled. Retries use exponential backoff with jitter, from 5–10 seconds initially up to 150–300 seconds, without a retry limit. Successful connections reset the backoff; disabled servers and servers waiting for OAuth authorization do not retry. With health checks disabled, an outage is detected when a request fails or the connection closes. The dashboard shows the next retry and the last retry time/count through the runtime `recovery` status (`attempts`, `lastAttemptAt`, and `nextAttemptAt`; timestamps are epoch milliseconds).
+
+For modern upstreams with `passthroughHeaders`, discovery clients and snapshots
+are request-local rather than shared across forwarded identities. Each relevant
+request adds a discovery round trip; those descriptors are not published to the
+global cache or vector index. If an upstream refresh fails, only that upstream
+is excluded from the current request; healthy results remain available and
+partial lists have zero TTL. Later requests retry the failed upstream.
+
+### Routing headers over MCP 2026-07-28
+
+Modern requests use `MCP-Protocol-Version: 2026-07-28` and `Mcp-Method`
+matching the JSON-RPC method. `tools/call` and `prompts/get` also require
+`Mcp-Name` matching `params.name`; `resources/read` requires it to match
+`params.uri`. List methods do not require `Mcp-Name`. The SDK v2 HTTP client
+sets these headers automatically.
+
+For example, a tool call to `/mcp` with `params.name` set to
+`my-server-my-tool` sends:
+
+```http
+MCP-Protocol-Version: 2026-07-28
+Mcp-Method: tools/call
+Mcp-Name: my-server-my-tool
+```
+
+These headers accompany the normal JSON-RPC body, including the modern
+`params._meta` protocol-version and client-capability envelope. They do not
+select a group or grant access: the URL and bearer permissions still determine
+the available servers. On a server-specific URL, use the tool name exposed by
+that URL in both the body and header. Non-ASCII names use the SDK's
+`=?base64?<UTF-8 Base64>?=` encoding in `Mcp-Name`.
+
+Missing required headers, header/body mismatches and invalid name encodings
+return HTTP 400 with JSON-RPC error `-32020` before dispatch. Legacy
+`2025-11-25` requests retain their existing handshake and session behavior and
+do not require these routing headers.
+
+### Stateful tools over MCP 2026-07-28
+
+Modern MCP requests do not create a downstream transport session. To call tools
+on servers with `perSessionClient: true` or OpenAPI `cookieSession: true`, enable
+bearer authentication and send `X-MCPHub-State-Id` with a client-generated UUID v4
+on each request that belongs to the same application workflow. For example:
+
+```http
+Authorization: Bearer <your-key>
+X-MCPHub-State-Id: 65b523af-e4d0-4d99-8e06-461a62a14967
+```
+
+This is an MCPHub extension, independent of `Mcp-Session-Id` and the MCP handshake.
+The same state ID reuses isolated upstream clients and cookie jars only within
+the same bearer credential, user and route. Use a different UUID for each
+independent workflow.
+
+Authenticated OpenAI/ChatGPT tool calls that cannot set this extension may omit
+it and send the client-declared `_meta["openai/session"]` conversation hint that
+ChatGPT includes with tool calls. MCPHub hashes the hint before using it for state
+correlation. The hint never authenticates or authorizes a request, and reuse is
+still bounded by the verified bearer credential, user and route. If
+`X-MCPHub-State-Id` is present but invalid, MCPHub fails closed instead of falling
+back. If neither usable correlation value is present, stateful tools return a tool
+error. Other tools need no state ID.
+
+State lives in memory on one MCPHub process. It expires after 30 minutes without
+an active call; running calls pin their state until completion. Expiry and shutdown
+close isolated upstream clients and clear cookie jars. The process admits at most
+1,000 modern state scopes; excess scopes receive a tool error until capacity is
+available. Restart, expiry, bearer rotation or a route change starts fresh state.
+Use sticky routing when running multiple replicas. Legacy `2025-11-25` clients
+continue using their existing downstream session lifecycle.
+
+### File and System Servers
+
+#### Filesystem Server
+
+```json
+{
+  "filesystem": {
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-filesystem", "/allowed/path"],
+    "env": {
+      "ALLOWED_OPERATIONS": "read,write,list"
+    }
+  }
+}
+```
+
+#### SQLite Server
+
+```json
+{
+  "sqlite": {
+    "command": "uvx",
+    "args": ["mcp-server-sqlite", "--db-path", "/path/to/database.db"],
+    "env": {
+      "SQLITE_READONLY": "false"
+    }
+  }
+}
+```
+
+### Communication Servers
+
+#### Slack Server
+
+```json
+{
+  "slack": {
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-slack"],
+    "env": {
+      "SLACK_BOT_TOKEN": "${SLACK_BOT_TOKEN}",
+      "SLACK_TEAM_ID": "${SLACK_TEAM_ID}",
+      "SLACK_APP_TOKEN": "${SLACK_APP_TOKEN}"
+    }
+  }
+}
+```
+
+### Development and API Servers
+
+#### GitHub Server
+
+```json
+{
+  "github": {
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-github"],
+    "env": {
+      "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}"
+    }
+  }
+}
+```
+
+### Map and Location Services
+
+#### Amap (高德地图) Server
+
+```json
+{
+  "amap": {
+    "command": "npx",
+    "args": ["-y", "@amap/amap-maps-mcp-server"],
+    "env": {
+      "AMAP_MAPS_API_KEY": "${AMAP_API_KEY}"
+    }
+  }
+}
+```
+
+<Tip>
+  Looking for more servers? The bundled [Market catalog](https://docs.mcphub.app/features/server-management) in the dashboard lists hundreds of known MCP servers with copy-paste-ready configurations.
+</Tip>
+
+## Advanced Configuration
+
+### Environment Variable Substitution
+
+MCPHub supports environment variable substitution using `${VAR_NAME}` syntax:
+
+```json
+{
+  "mcpServers": {
+    "api-server": {
+      "command": "python",
+      "args": ["-m", "api_server"],
+      "env": {
+        "API_KEY": "${API_KEY}",
+        "API_URL": "${API_BASE_URL}/v1"
+      }
+    }
+  }
+}
+```
+
+### Proxy Configuration (proxychains4)
+
+MCPHub supports routing STDIO server network traffic through a proxy using **proxychains4**. This feature is available on **Linux and macOS only** (Windows is not supported).
+
+<Note>
+To use this feature, you must have `proxychains4` installed on your system:
+- **Debian/Ubuntu**: `apt install proxychains4`
+- **macOS**: `brew install proxychains-ng`
+- **Arch Linux**: `pacman -S proxychains-ng`
+</Note>
+
+#### Basic Proxy Configuration
+
+```json
+{
+  "mcpServers": {
+    "fetch-via-proxy": {
+      "command": "uvx",
+      "args": ["mcp-server-fetch"],
+      "proxy": {
+        "enabled": true,
+        "type": "socks5",
+        "host": "127.0.0.1",
+        "port": 1080
+      }
+    }
+  }
+}
+```
+
+#### Proxy Configuration Options
+
+| Field        | Type    | Default   | Description                                      |
+| ------------ | ------- | --------- | ------------------------------------------------ |
+| `enabled`    | boolean | `false`   | Enable/disable proxy routing                     |
+| `type`       | string  | `socks5`  | Proxy protocol: `socks4`, `socks5`, or `http`    |
+| `host`       | string  | -         | Proxy server hostname or IP address              |
+| `port`       | number  | -         | Proxy server port                                |
+| `username`   | string  | -         | Proxy authentication username (optional)         |
+| `password`   | string  | -         | Proxy authentication password (optional)         |
+| `configPath` | string  | -         | Path to custom proxychains4 config file          |
+
+#### Proxy with Authentication
+
+```json
+{
+  "mcpServers": {
+    "secure-server": {
+      "command": "npx",
+      "args": ["-y", "@example/mcp-server"],
+      "proxy": {
+        "enabled": true,
+        "type": "http",
+        "host": "proxy.example.com",
+        "port": 8080,
+        "username": "${PROXY_USER}",
+        "password": "${PROXY_PASSWORD}"
+      }
+    }
+  }
+}
+```
+
+#### Using Custom proxychains4 Configuration
+
+For advanced use cases, you can provide your own proxychains4 configuration file:
+
+```json
+{
+  "mcpServers": {
+    "custom-proxy-server": {
+      "command": "python",
+      "args": ["-m", "custom_mcp_server"],
+      "proxy": {
+        "enabled": true,
+        "configPath": "/etc/proxychains4/custom.conf"
+      }
+    }
+  }
+}
+```
+
+<Tip>
+When `configPath` is specified, all other proxy settings (`type`, `host`, `port`, etc.) are ignored, and the custom configuration file is used directly.
+</Tip>
+
+{/*
+### Custom Server Scripts
+
+#### Local Python Server
+
+```json
+{
+  "custom-python": {
+    "command": "python",
+    "args": ["./servers/custom_server.py"],
+    "cwd": "/app/custom-servers",
+    "env": {
+      "PYTHONPATH": "/app/custom-servers",
+      "CONFIG_FILE": "./config.json"
+    }
+  }
+}
+```
+
+#### Local Node.js Server
+
+```json
+{
+  "custom-node": {
+    "command": "node",
+    "args": ["./servers/custom-server.js"],
+    "cwd": "/app/custom-servers",
+    "env": {
+      "NODE_ENV": "production"
+    }
+  }
+}
+```
+
+## Server Metadata Configuration
+
+### servers.json
+
+Complement `mcp_settings.json` with server metadata:
+
+```json
+{
+  "servers": {
+    "fetch": {
+      "name": "Fetch Server",
+      "description": "HTTP client for web requests",
+      "category": "web",
+      "tags": ["http", "api", "web"],
+      "version": "1.0.0",
+      "author": "MCPHub Team",
+      "documentation": "https://docs.mcphub.com/servers/fetch",
+      "enabled": true
+    },
+    "playwright": {
+      "name": "Playwright Browser",
+      "description": "Web automation and scraping",
+      "category": "automation",
+      "tags": ["browser", "scraping", "automation"],
+      "version": "2.0.0",
+      "enabled": true
+    }
+  },
+  "groups": {
+    "web-tools": {
+      "name": "Web Tools",
+      "description": "Tools for web interaction",
+      "servers": ["fetch", "playwright"],
+      "access": "public"
+    },
+    "admin-tools": {
+      "name": "Admin Tools",
+      "description": "Administrative utilities",
+      "servers": ["filesystem", "database"],
+      "access": "admin"
+    }
+  }
+}
+```
+*/}
+
+## Group Management
+
+### Group Configuration
+
+```json
+{
+  "groups": {
+    "production": {
+      "name": "Production Tools",
+      "description": "Stable production servers",
+      "servers": ["fetch", "slack", "github"]
+    },
+    "experimental": {
+      "name": "Experimental Features",
+      "description": "Beta and experimental servers",
+      "servers": ["experimental-ai", "beta-search"]
+    }
+  }
+}
+```
+
+## Editing mcp_settings.json while running
+
+In file mode, MCPHub re-reads `mcp_settings.json` when it changes, without a restart:
+
+- **Server definitions and credentials** are picked up on the next server reload — `POST /api/servers/:name/reload`, the `reload` button in the dashboard, or `mcphub servers reload <name>`.
+- **System settings** (`systemConfig`, e.g. `nameSeparator`) are picked up on the next read once the file has changed.
+- Settings that are read once at process startup still require a restart to take effect: the Better Auth bootstrap, `skipAuth`, the listening port, and anything driven by environment variables.
+
+In database mode, `mcp_settings.json` is a one-time seed by default. Set `MCPHUB_SETTINGS_SYNC=upsert` to apply server and group declarations on each startup, or `prune` to also delete removed managed entries; see [declarative database configuration](/configuration/database-configuration#declarative-servers-and-groups-gitops) for precedence and OAuth state handling.
+
+{/*
+### Access Control
+
+| Access Level    | Description                |
+| --------------- | -------------------------- |
+| `public`        | No authentication required |
+| `authenticated` | Valid JWT token required   |
+| `admin`         | Admin role required        |
+| `custom`        | Custom permission logic    |
+
+## Dynamic Configuration
+
+### Hot Reloading
+
+MCPHub supports hot reloading of configurations:
+
+```bash
+# Reload configurations without restart
+curl -X POST http://localhost:3000/api/admin/reload-config \
+  -H "Authorization: Bearer your-admin-token"
+```
+*/}
+
+{/*
+### Configuration Validation
+
+MCPHub validates configurations on startup and reload:
+
+```json
+{
+  "validation": {
+    "strict": true,
+    "allowUnknownServers": false,
+    "requireDocumentation": true
+  }
+}
+```
+*/}
+
+## System Routing Settings
+
+You can also configure runtime routing and authentication behavior under `systemConfig.routing` in `mcp_settings.json`:
+
+```json
+{
+  "systemConfig": {
+    "routing": {
+      "enableBearerAuth": true,
+      "bearerAuthHeaderName": "X-MCP-Authorization",
+      "allowAuthorizationPassthrough": true,
+      "jsonBodyLimit": "5mb",
+      "skipAuth": false
+    }
+  }
+}
+```
+
+- `bearerAuthHeaderName` defaults to `Authorization` and controls which incoming header MCPHub reads for Bearer authentication.
+- `allowAuthorizationPassthrough` defaults to `false`. To forward a caller's upstream `Authorization`, an administrator must explicitly enable it, use a separate MCPHub authentication header such as `X-MCP-Authorization`, and list `Authorization` in the trusted server's `passthroughHeaders` (HTTP MCP) or `openapi.passthroughHeaders` (OpenAPI).
+- The MCPHub authentication header is always blocked. `Authorization` remains blocked in hosted mode, and `Cookie`, `Proxy-Authorization`, `X-Auth-Token`, and `X-Api-Key` remain blocked regardless of the opt-in. Listing a blocked header does not forward it.
+- This instance-wide opt-in trusts every configured passthrough destination with the caller's upstream token. Only enable it for trusted destinations; passthrough configuration remains admin-only. Existing installations keep filtering `Authorization` until explicitly opted in.
+- `jsonBodyLimit` defaults to `1mb` and controls the Express JSON parser limit for API requests, including large inline OpenAPI schema uploads.
+
+Administrators can enable this in **Settings → Keys → Allow Authorization passthrough** after saving a separate MCPHub authentication header. The switch is hidden in hosted mode. In database mode, you can also use the admin-only `PUT /api/system-config` endpoint (authenticate with the currently configured MCPHub header):
+
+```json
+{
+  "routing": {
+    "bearerAuthHeaderName": "X-MCP-Authorization",
+    "allowAuthorizationPassthrough": true
+  }
+}
+```
+
+After configuring the server's passthrough list, send `X-MCP-Authorization: Bearer <mcphub-key>` and `Authorization: Bearer <upstream-user-token>` with each MCP request. Static upstream headers and personal credentials remain separate authentication options; they do not replace per-request caller tokens.
+
+## OpenAI-compatible Tool Names
+
+Tool name normalization is **disabled by default**. Enable **Settings → System Settings → OpenAI-compatible tool names**, or set `systemConfig.normalizeToolNames` to `true`:
+
+```json
+{
+  "systemConfig": {
+    "normalizeToolNames": true
+  }
+}
+```
+
+When enabled, MCP tool listings use names matching `[A-Za-z0-9_-]` with at most 64 characters. Already compatible names remain unchanged. Other names, including server prefixes and group aliases, receive a readable normalized prefix and a deterministic hash suffix; collisions receive a numeric suffix. Calls resolve aliases through the caller's current authorized tool catalog before following the existing authorization and upstream dispatch paths. Both MCP and OpenAPI tools are supported. Original upstream names, stored tool settings, Smart Routing `toolName` arguments and direct dashboard API calls retain their existing names.
+
+Reconnect clients after changing the setting so they reload tool definitions. Normalized calls require an additional catalog read; personal or modern upstreams may need discovery requests. With database schema synchronization disabled, apply `docs/migrations/0007-tool-name-compatibility.sql` before upgrading (or run `pnpm db:setup` with synchronization enabled).
+
+## Tool Result Compression
+
+MCPHub can transparently compress large text tool results before returning them to MCP clients. This is useful when upstream tools return large logs, diffs, search output, JSON arrays, or long text blobs that would otherwise consume too much model context.
+
+Tool result compression is disabled by default. Enable and tune it from **Settings → Tool Result Compression**, or configure it under `systemConfig.toolResultCompression`:
+
+```json
+{
+  "systemConfig": {
+    "toolResultCompression": {
+      "enabled": false,
+      "minTokens": 2000,
+      "maxOutputTokens": 1200,
+      "strategy": "auto"
+    }
+  }
+}
+```
+
+| Field | Type | Default | Description |
+| ----- | ---- | ------- | ----------- |
+| `enabled` | boolean | `false` | Enable transparent compression for successful tool results. |
+| `minTokens` | number | `2000` | Only compress a text block when its estimated token count is at or above this threshold. |
+| `maxOutputTokens` | number | `1200` | Target token budget for each compressed text block. |
+| `strategy` | `"auto" \| "json" \| "log" \| "search" \| "diff" \| "text"` | `"auto"` | Compression strategy. `auto` detects common structured output formats. |
+
+Compression only applies to successful tool responses. Responses with `isError: true` are returned unchanged, non-text content blocks are preserved, and each text block is evaluated independently. When MCPHub compresses a result, it prepends a marker such as:
+
+```text
+[mcphub:compressed-tool-result strategy=log original_tokens=9000 compressed_tokens=1200 omitted_lines=240]
+```
+
+The activity log records the original upstream output before compression, so operators can inspect full results in MCPHub even when clients receive compressed content.
+
+## Best Practices
+
+### Security
+
+1. **Use environment variables** for sensitive data:
+
+   ```json
+   {
+     "env": {
+       "API_KEY": "${API_KEY}",
+       "DATABASE_PASSWORD": "${DB_PASSWORD}"
+     }
+   }
+   ```
+
+{/*
+2. **Limit server permissions**:
+   ```json
+   {
+     "filesystem": {
+       "command": "npx",
+       "args": ["-y", "@modelcontextprotocol/server-filesystem", "/restricted/path"],
+       "env": {
+         "READONLY": "true"
+       }
+     }
+   }
+   ```
+*/}
+
+{/*
+### Performance
+
+1. **Set appropriate timeouts**:
+
+   ```json
+   {
+     "timeout": 30000,
+     "maxRestarts": 3,
+     "restartDelay": 5000
+   }
+   ```
+
+2. **Resource limits**:
+   ```json
+   {
+     "env": {
+       "NODE_OPTIONS": "--max-old-space-size=512",
+       "MEMORY_LIMIT": "512MB"
+     }
+   }
+   ```
+*/}
+
+{/*
+### Monitoring
+
+1. **Enable health checks**:
+
+   ```json
+   {
+     "healthCheck": {
+       "enabled": true,
+       "interval": 30000,
+       "timeout": 5000
+     }
+   }
+   ```
+
+2. **Logging configuration**:
+   ```json
+   {
+     "env": {
+       "LOG_LEVEL": "info",
+       "LOG_FORMAT": "json"
+     }
+   }
+   ```
+*/}
+
+{/*
+## Troubleshooting
+
+### Common Issues
+
+**Server won't start**: Check command and arguments
+
+```bash
+# Test command manually
+uvx mcp-server-fetch
+```
+*/}
+
+{/*
+**Environment variables not found**: Verify `.env` file
+
+```bash
+# Check environment
+printenv | grep API_KEY
+```
+
+**Permission errors**: Check file permissions and paths
+
+```bash
+# Verify executable permissions
+ls -la /path/to/server
+```
+*/}
+
+{/*
+### Debug Configuration
+
+Enable debug mode for detailed logging:
+
+```json
+{
+  "debug": {
+    "enabled": true,
+    "logLevel": "debug",
+    "includeEnv": false,
+    "logStartup": true
+  }
+}
+```
+*/}
+{/*
+### Validation Errors
+
+Common validation errors and solutions:
+
+1. **Missing required fields**: Add `command` and `args`
+2. **Invalid timeout**: Use number, not string
+3. **Environment variable not found**: Check `.env` file
+4. **Command not found**: Verify installation and PATH
+*/}
+
+This comprehensive guide covers all aspects of configuring MCP servers in MCPHub for various use cases and environments.
+
+### Stdio response buffer
+
+Set `options.maxBufferSize` to a positive safe integer in bytes to allow larger stdio responses:
+
+```json
+{
+  "type": "stdio",
+  "command": "node",
+  "args": ["server.js"],
+  "options": { "maxBufferSize": 268435456 }
+}
+```
+
+Omitting this option retains the SDK default of 10 MiB (10485760 bytes). The limit applies to the read buffer containing the serialized MCP message, including its envelope. A response that exceeds the limit closes the transport. Raising the limit allows greater memory use; choose a finite limit appropriate for the server. Zero, negative values, fractions, and non-finite values are rejected. This option does not change HTTP transports or the SDK's large-message processing performance.
+
+## Allowing internal upstream networks
+
+Administrators can maintain **Allowed upstream CIDR ranges** in Settings, or set `systemConfig.network.allowedCidrs` in JSON storage:
+
+```json
+{
+  "systemConfig": {
+    "network": {
+      "allowedCidrs": ["192.168.1.0/24", "fd00:1234::/64"]
+    }
+  }
+}
+```
+
+The list defaults to empty. It permits all users' upstream MCP (SSE and Streamable HTTP), OpenAPI, and upstream OAuth requests to addresses in those ranges. Public addresses remain accessible; admin-owned servers retain their existing unrestricted internal-network access. Server visibility and sharing permissions are unchanged.
+
+Each entry must be an IPv4 or IPv6 address with a prefix length (for example `/32` for one IPv4 address or `/128` for one IPv6 address). All DNS answers, each redirect destination, and connection-time DNS answers are checked. Removing a range affects subsequent requests, but does not close existing connections or clear cached data. Anonymous OAuth client metadata (CIMD) URLs remain restricted to public addresses.
+
+Only admins can update the list through `PUT /api/system-config` with `{"network":{"allowedCidrs":["192.168.1.0/24"]}}`. Sending an empty array clears it. Invalid lists return HTTP 400 without saving. Database installations should use the dashboard or API; the field is stored in the system configuration table.
+
+Use the smallest necessary ranges. Broad ranges such as `0.0.0.0/0` or `::/0` also allow sensitive internal destinations, including loopback and cloud metadata endpoints.
+
+### Fake-IP DNS with TUN routing
+
+In **Settings → Security → Fake-IP DNS exceptions**, administrators can select a server, enter its exact hostname, add or delete rules, and save. The server selector stores its stable ID. Removing all rows and saving clears the exceptions.
+
+For SSE and Streamable HTTP upstreams behind a trusted local Fake-IP/TUN setup, administrators can grant an exact hostname on one stable server ID access to `198.18.0.0/15`, without globally allowing that range:
+
+```json
+{
+  "systemConfig": {
+    "network": {
+      "fakeIpExceptions": [
+        { "serverId": "existing-server-uuid", "hostname": "mcp.example.com" }
+      ]
+    }
+  }
+}
+```
+
+Use the existing server's `id` from `GET /api/servers` (not its display name). Hostnames must be lowercase ASCII DNS names, with no scheme, port, wildcard or trailing dot; use punycode for internationalized names. A missing ID never matches. In database mode, use the admin-only `PUT /api/system-config` with `{"network":{"fakeIpExceptions":[{"serverId":"existing-server-uuid","hostname":"mcp.example.com"}]}}`. An empty array clears exceptions. Updating either network list preserves the other, including when changing CIDRs through Settings.
+
+The exception applies to requests made through the named server's MCP transport fetch, including SDK OAuth requests that reuse that fetch. Initial DNS answers, every redirect destination and socket-time DNS answers follow the same policy. Every answer must pass; loopback, private and metadata addresses receive no additional permission. IP-literal URLs and unrelated hostnames or server IDs do not match. Redirects to another hostname require their own matching exception if they resolve to Fake-IP addresses; public destinations remain subject to normal policy. Existing global CIDR allowances and administrator-owner bypasses still apply, so use a non-admin-owned server and no broad CIDR allowances when this narrower boundary is required. Removing an exception affects later requests and lookups, but does not terminate existing streams or connections.
+
+Guarded connections use direct socket DNS validation and bypass configured HTTP/HTTPS proxies. A system-level TUN must intercept and route these connections, and its DNS mapping must agree with the DNS visible inside the MCPHub process/container. Merely allowing the synthetic range does not establish routing. MCPHub trusts the local DNS/TUN mapping and cannot determine the real destination behind a synthetic address; only grant exceptions for trusted endpoints and a trusted proxy environment. TLS still uses the original hostname. This policy does not enable explicit HTTP proxy routing or add exceptions to OpenAPI requests, separate OAuth discovery/token/registration fetches, or anonymous CIMD URLs; these keep their existing SSRF policy. OAuth setups using those separate fetches may therefore still need real DNS results for their endpoints.
+
+## On-demand tool snapshots
+
+For stdio servers, `startOnDemand: true` keeps the child process asleep until it is needed. MCPHub persists the last successful raw tool discovery so a restart can restore `tools/list` without starting every on-demand server. An empty tool list is also a valid snapshot. The first tool call still connects to the upstream and refreshes discovery; tools removed upstream cannot execute from the snapshot. Failed calls trigger a discovery refresh without replaying the call.
+
+File mode stores snapshots beside the settings file as `<settings-path>.capabilities.json`; mount that directory on persistent storage to retain snapshots across container replacement. Database mode stores them in the `capability_snapshots` table. Snapshots stay outside settings exports and contain no launch configuration or credentials. Tool definitions themselves may contain private upstream metadata, so protect snapshot storage like other runtime data.
+
+The server-list and server-detail APIs expose `capabilityCache.state` (`fresh`, `stale`, or `missing`) and `capabilityCache.capturedAt` when available. Here `fresh` means configuration-matching last-known discovery, not guaranteed current upstream state. Launch configuration, effective child environment, and personal credential binding changes invalidate a snapshot. The inherited `HOSTNAME`, which container runtimes change on every recreate, is ignored unless the server sets `env.HOSTNAME` or references `${HOSTNAME}` / `$HOSTNAME` in its launch configuration. Server/group tool overrides and permissions are reapplied when listing; they are never frozen into the snapshot. Personal snapshots are isolated by authenticated user, and listing still requires a valid binding and current server access.
+
+Missing or incompatible snapshots retain live discovery (startup priming for shared stdio servers, first authenticated use for personal servers). No fleet-wide background refresh is scheduled. Unchanged configuration cannot detect an upstream package update or external permission change until the next live connection. Prompts and resources are not persisted in this phase; personal prompt/resource requests still connect live.
+
+## Tool authorization policies
+
+Operators can configure `systemConfig.toolPolicies` in file mode or send `toolPolicies` to the administrator-only `PUT /api/system-config` endpoint in either storage mode. An omitted or empty array preserves existing access. Administrators can also manage rules in **Settings → Tool access policies**: add, edit or delete rules, then save the policy set. Blank selectors match any value. Saving an empty set removes policy restrictions while keeping existing permissions.
+
+```json
+{
+  "systemConfig": {
+    "toolPolicies": [
+      {
+        "id": "agent-read",
+        "effect": "allow",
+        "keyId": "USER_KEY_ID",
+        "groupId": "GROUP_ID",
+        "serverId": "SERVER_ID",
+        "tool": "read_document"
+      },
+      {
+        "id": "block-delete",
+        "effect": "deny",
+        "tool": "delete_document"
+      }
+    ]
+  }
+}
+```
+
+Each rule has a unique `id`, an `effect` (`allow` or `deny`), and optional exact-match `username`, `keyId`, `groupId`, `serverId`, and `tool` selectors. Omitted selectors are unconstrained. `tool` is the original upstream name, before server prefixes, group aliases, or `preserveToolNames` projection. Key and group IDs are their existing IDs; administrators can retrieve a server's stable `data.config.id` from `GET /api/servers/:name`. File entries without an ID receive a deterministic legacy ID, which is stored on the next DAO write and retained when the server is renamed. New servers receive new IDs; ordinary updates cannot replace an ID. Declarative database sync matches by name and is separate from ordinary DAO renames: when using policies, pin the existing `data.config.id` as `id` in each server file entry and retain it across renames. Without a pinned ID, a renamed declaration creates a new identity and old deny rules no longer match. See [declarative database configuration](/configuration/database-configuration).
+
+Username and key selectors establish the subject scope **before** matching the route or tool. For that subject, any fully matching deny wins. If any allow rules apply to the subject, at least one must fully match the requested route/server/tool; otherwise the call is denied. Multiple allows form a union. Without applicable allows or a matching deny, existing access is retained. Policies always intersect with visibility, key scope, group access, enabled state, and capability selections, including for administrator-owned user keys.
+
+A `groupId` selects the resolved endpoint group on normal and `$smart/<group>` routes. Direct server, global, and bare `$smart` routes have no group context. A group-only allow therefore cannot be bypassed through a direct/global endpoint. Add an allow without `groupId` to permit the selected servers/tools through those routes.
+
+Discovery and execution share the policy evaluator. Smart Routing limits eligible candidates before vector ranking/top-k, and execution checks the resolved target again. A denied call does not acquire personal credentials or invoke upstream. Allowed user keys retain the owner's personal OAuth identity and token refresh. Policy configuration errors fail closed. External IdP authentication and claim mapping are outside this policy model.
+
+Activity records include a `policy` object with `decision`, `reason`, optional `policyId`, `serverId`, and `groupId`, alongside caller/key and server/tool identity. File-mode deployments record decisions in application logs; persistent activity history requires database mode. Personal credential payloads remain omitted from activity records, and policy audit metadata never contains credential values.
+
+For direct personal-server endpoints with active policies, list tools before calls that could be interpreted as either raw, prefixed, or gateway wrapper names. Until discovery resolves that ambiguity, all possible targets must be authorized; otherwise the call is denied before credentials are resolved.
+
+The editor warns about IDs absent from the loaded servers, keys or groups. Startup also checks references after database synchronization and logs warnings. Warnings do not block saving, so resources can be configured in advance. An orphaned deny provides no protection; an allow referencing a missing server or group may block its applicable subjects, while a missing key selector normally matches no subject. These checks cannot determine whether a rule with valid IDs matches an actual request; tool names and usernames are not checked.
+
+
+Administrators can customize the dashboard name in **Settings → System Settings → Dashboard name**, or set `systemConfig.dashboardName` in `mcp_settings.json` (for example, `"dashboardName": "Team MCP"`). The name appears in the sidebar, header, login page, and browser tab. Names are trimmed and limited to 100 characters. Save an empty value to restore the default branding. This setting persists in both file and database storage modes.

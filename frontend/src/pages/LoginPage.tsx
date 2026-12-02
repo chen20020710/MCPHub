@@ -1,0 +1,748 @@
+import { useBranding } from '@/contexts/BrandingContext';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import { BookOpen, AlertCircle, KeyRound } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import { getToken, verifyLoginMfa, getCaptchaChallenge } from '../services/authService';
+import type { CaptchaChallenge } from '../types';
+import { getPublicConfig } from '../services/configService';
+import { createBetterAuthClient, startOidcLogin } from '../services/betterAuthClient';
+import { passkeysSupported } from '../services/passkeyService';
+import { getAppRootPath, getBasePath } from '../utils/runtime';
+import ThemeSwitch from '@/components/ui/ThemeSwitch';
+import LanguageSwitch from '@/components/ui/LanguageSwitch';
+import GitHubIcon from '@/components/icons/GitHubIcon';
+import DefaultPasswordWarningModal from '@/components/ui/DefaultPasswordWarningModal';
+
+type SocialProvider = 'google' | 'github' | 'oidc';
+type AlternativeSignIn = SocialProvider | 'passkey';
+
+const sanitizeReturnUrl = (value: string | null): string | null => {
+  if (!value) return null;
+  try {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+    const url = new URL(value, origin);
+    if (url.origin !== origin) return null;
+    const relativePath = `${url.pathname}${url.search}${url.hash}`;
+    return relativePath || '/';
+  } catch {
+    if (value.startsWith('/') && !value.startsWith('//')) return value;
+    return null;
+  }
+};
+
+const LoginPage: React.FC = () => {
+  const { t } = useTranslation();
+  const { dashboardTitle } = useBranding();
+  const [allowRegistration, setAllowRegistration] = useState(false);
+  const [registering, setRegistering] = useState(false);
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [socialLoading, setSocialLoading] = useState<AlternativeSignIn | null>(null);
+  const [socialError, setSocialError] = useState<string | null>(null);
+  const [betterAuthBasePath, setBetterAuthBasePath] = useState<string | undefined>(undefined);
+  // Set from the public config: only SSO sign-in is offered
+  const [passwordLoginDisabled, setPasswordLoginDisabled] = useState(false);
+  const [socialProviders, setSocialProviders] = useState({
+    google: false,
+    github: false,
+    oidc: false,
+  });
+  const [oidcProviderId, setOidcProviderId] = useState<string>('oidc');
+  const [showDefaultPasswordWarning, setShowDefaultPasswordWarning] = useState(false);
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
+  const [captcha, setCaptcha] = useState<CaptchaChallenge | null>(null);
+  const [captchaCode, setCaptchaCode] = useState('');
+  const [banSeconds, setBanSeconds] = useState<number | null>(null);
+  const { login, loginWithPasskey, register, auth } = useAuth();
+  const [passkeySupport] = useState(passkeysSupported);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const returnUrl = useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    return sanitizeReturnUrl(params.get('returnUrl'));
+  }, [location.search]);
+
+  const isServerUnavailableError = useCallback((message?: string) => {
+    if (!message) return false;
+    const normalized = message.toLowerCase();
+    return (
+      normalized.includes('failed to fetch') ||
+      normalized.includes('networkerror') ||
+      normalized.includes('network error') ||
+      normalized.includes('connection refused') ||
+      normalized.includes('unable to connect') ||
+      normalized.includes('fetch error') ||
+      normalized.includes('econnrefused') ||
+      normalized.includes('http 500') ||
+      normalized.includes('internal server error') ||
+      normalized.includes('proxy error')
+    );
+  }, []);
+
+  const buildRedirectTarget = useCallback(() => {
+    if (!returnUrl) return '/';
+    if (!returnUrl.startsWith('/oauth/authorize')) return returnUrl;
+    const token = getToken();
+    if (!token) return returnUrl;
+    try {
+      const origin = window.location.origin;
+      const url = new URL(returnUrl, origin);
+      url.searchParams.set('token', token);
+      return `${url.pathname}${url.search}${url.hash}`;
+    } catch {
+      const separator = returnUrl.includes('?') ? '&' : '?';
+      return `${returnUrl}${separator}token=${encodeURIComponent(token)}`;
+    }
+  }, [returnUrl]);
+
+  const redirectAfterLogin = useCallback(() => {
+    if (returnUrl) {
+      window.location.assign(buildRedirectTarget());
+    } else {
+      navigate('/');
+    }
+  }, [buildRedirectTarget, navigate, returnUrl]);
+
+  useEffect(() => {
+    if (!auth.loading && auth.isAuthenticated) redirectAfterLogin();
+  }, [auth.isAuthenticated, auth.loading, redirectAfterLogin]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const errorCode = params.get('error');
+    if (errorCode) {
+      const i18nKey = `auth.error.${errorCode}`;
+      const translated = t(i18nKey);
+      setSocialError(translated !== i18nKey ? translated : t('auth.socialLoginFailed'));
+    }
+  }, [location.search, t]);
+
+  useEffect(() => {
+    const loadAuthProviders = async () => {
+      const publicConfig = await getPublicConfig();
+      setAllowRegistration(publicConfig.allowRegistration === true);
+      const betterAuth = publicConfig.betterAuth;
+      if (!betterAuth?.enabled) {
+        setSocialProviders({ google: false, github: false, oidc: false });
+        return;
+      }
+      setBetterAuthBasePath(betterAuth.basePath);
+      setPasswordLoginDisabled(betterAuth.disablePasswordLogin === true);
+      setOidcProviderId(betterAuth.providers?.oidc?.providerId || 'oidc');
+      setSocialProviders({
+        google: betterAuth.providers?.google?.enabled === true,
+        github: betterAuth.providers?.github?.enabled === true,
+        oidc: betterAuth.providers?.oidc?.enabled === true,
+      });
+    };
+    loadAuthProviders();
+  }, []);
+
+  const loadCaptcha = useCallback(async () => {
+    if (passwordLoginDisabled) return;
+    const challenge = await getCaptchaChallenge();
+    setCaptcha(challenge);
+    setCaptchaCode('');
+  }, [passwordLoginDisabled]);
+
+  // Fetch a fresh captcha whenever the login form is shown (not registering).
+  useEffect(() => {
+    if (!registering) loadCaptcha();
+  }, [registering, loadCaptcha]);
+
+  // Countdown while the client IP is banned.
+  useEffect(() => {
+    if (banSeconds === null || banSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setBanSeconds((prev) => (prev === null ? null : Math.max(0, prev - 1)));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [banSeconds]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setSocialError(null);
+    setLoading(true);
+    try {
+      if (!username || !password) {
+        setError(t('auth.emptyFields'));
+        setLoading(false);
+        return;
+      }
+      if (registering) {
+        if (password !== confirmPassword) {
+          setError(t('auth.passwordsNotMatch'));
+          return;
+        }
+        if (await register(username, password)) redirectAfterLogin();
+        return;
+      }
+      if (captcha?.enabled && !captchaCode.trim()) {
+        setError(t('captcha.required'));
+        setLoading(false);
+        return;
+      }
+      const result = await login(
+        username,
+        password,
+        captcha?.enabled
+          ? { captchaId: captcha.captchaId, captchaCode: captchaCode.trim() }
+          : undefined,
+      );
+      if (result.success) {
+        if (result.mfaRequired && result.mfaToken) {
+          setMfaToken(result.mfaToken);
+          setMfaCode('');
+          return;
+        }
+        if (result.isUsingDefaultPassword) setShowDefaultPasswordWarning(true);
+        else redirectAfterLogin();
+      } else {
+        const message = result.message;
+        if (result.banned && typeof result.banRemainingSeconds === 'number') {
+          setBanSeconds(result.banRemainingSeconds);
+        }
+        setError(
+          isServerUnavailableError(message)
+            ? t('auth.serverUnavailable')
+            : message || t('auth.loginFailed'),
+        );
+        // The captcha challenge is single-use on the server; grab a fresh one.
+        loadCaptcha();
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : undefined;
+      setError(
+        isServerUnavailableError(message) ? t('auth.serverUnavailable') : t('auth.loginError'),
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSocialLogin = async (provider: SocialProvider) => {
+    setSocialError(null);
+    setSocialLoading(provider);
+    try {
+      if (provider === 'oidc') {
+        await startOidcLogin({
+          providerId: oidcProviderId,
+          callbackURL: returnUrl || getAppRootPath(),
+          errorCallbackURL: `${getBasePath()}/login`,
+          basePathOverride: betterAuthBasePath,
+        });
+        return;
+      }
+
+      const client = createBetterAuthClient(betterAuthBasePath);
+      await client.signIn.social({
+        provider,
+        callbackURL: returnUrl || getAppRootPath(),
+        errorCallbackURL: `${getBasePath()}/login`,
+      });
+    } catch (err) {
+      console.error('Social login error:', err);
+      setSocialError(t('auth.socialLoginFailed'));
+      setSocialLoading(null);
+    }
+  };
+
+  const handlePasskeyLogin = async () => {
+    setError(null);
+    setSocialError(null);
+    setSocialLoading('passkey');
+    try {
+      const result = await loginWithPasskey();
+      if (result.success) {
+        redirectAfterLogin();
+        return;
+      }
+      if (result.error === 'cancelled') setSocialError(t('auth.passkeyCancelled'));
+      else if (result.error === 'insecureContext') setSocialError(t('passkeys.insecureContext'));
+      else if (result.error || result.code === 'passkey_login_failed' || !result.message) {
+        setSocialError(t('auth.passkeyLoginFailed'));
+      } else if (isServerUnavailableError(result.message)) {
+        setSocialError(t('auth.serverUnavailable'));
+      } else {
+        // For example a rate limit, or SSO-only sign-in switched on after the page loaded
+        setSocialError(result.message);
+      }
+    } catch {
+      setSocialError(t('auth.passkeyLoginFailed'));
+    } finally {
+      setSocialLoading(null);
+    }
+  };
+
+  const formError = error || (registering ? auth.error : null);
+  // Passkeys belong to local accounts, so they follow the password sign-in policy.
+  const showPasskey = passkeySupport && !passwordLoginDisabled && !registering;
+  const showAlternatives =
+    showPasskey || socialProviders.google || socialProviders.github || socialProviders.oidc;
+
+  const handleCloseWarning = () => {
+    setShowDefaultPasswordWarning(false);
+    redirectAfterLogin();
+  };
+
+  const handleVerifyMfa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaToken) return;
+    setError(null);
+    setLoading(true);
+    try {
+      const result = await verifyLoginMfa(mfaToken, mfaCode.trim());
+      if (result.success) {
+        redirectAfterLogin();
+        return;
+      }
+      setError(result.message || t('auth.loginFailed'));
+    } catch {
+      setError(t('auth.loginError'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (mfaToken) {
+    return (
+      <div
+        className="relative flex min-h-screen w-full items-center justify-center px-6"
+        style={{ background: 'var(--hub-bg)', color: 'var(--hub-ink)' }}
+      >
+        <form
+          onSubmit={handleVerifyMfa}
+          className="w-full max-w-sm space-y-4 p-6"
+          style={{
+            border: '1px solid var(--hub-line-2)',
+            borderRadius: 12,
+            background: 'var(--hub-surface)',
+          }}
+        >
+          <div className="space-y-1 text-center">
+            <h1 style={{ fontSize: 18, fontWeight: 600 }}>多因子验证</h1>
+            <p style={{ fontSize: 13, color: 'var(--hub-ink-2)' }}>
+              请输入身份验证器中的 6 位动态码，或使用一次性备份码。
+            </p>
+          </div>
+          <input
+            className="hub-input w-full text-center hub-mono"
+            style={{ letterSpacing: '0.3em' }}
+            value={mfaCode}
+            onChange={(e) => setMfaCode(e.target.value)}
+            placeholder="6 位动态码 / 备份码"
+            autoFocus
+          />
+          {error && (
+            <p style={{ fontSize: 13, color: 'var(--hub-danger)' }}>{error}</p>
+          )}
+          <button type="submit" className="hub-btn hub-btn-primary w-full" disabled={loading}>
+            {loading ? '验证中…' : '验证并登录'}
+          </button>
+          <button
+            type="button"
+            className="w-full"
+            style={{ fontSize: 13, color: 'var(--hub-ink-2)' }}
+            onClick={() => {
+              setMfaToken(null);
+              setMfaCode('');
+              setError(null);
+            }}
+          >
+            返回账号登录
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="relative min-h-screen w-full overflow-hidden"
+      style={{ background: 'var(--hub-bg)', color: 'var(--hub-ink)' }}
+    >
+      {/* Top-right controls */}
+      <div className="absolute top-3 right-4 z-20 flex items-center gap-1">
+        <a
+          href="https://github.com/samanhappy/mcphub"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="hub-icon-btn"
+          aria-label="GitHub Repository"
+        >
+          <GitHubIcon className="h-4 w-4" />
+        </a>
+        <a
+          href="https://docs.mcphub.app"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="hub-icon-btn"
+          aria-label="Documentation"
+        >
+          <BookOpen className="h-4 w-4" />
+        </a>
+        <ThemeSwitch />
+        <LanguageSwitch />
+      </div>
+
+      {/* Subtle grid pattern (kept low-key, hair-line) */}
+      <div className="pointer-events-none absolute inset-0 -z-10">
+        <svg
+          className="h-full w-full"
+          style={{ opacity: 0.5 }}
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <defs>
+            <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+              <path
+                d="M 32 0 L 0 0 0 32"
+                fill="none"
+                stroke="var(--hub-line-2)"
+                strokeWidth="0.5"
+              />
+            </pattern>
+          </defs>
+          <rect width="100%" height="100%" fill="url(#grid)" />
+        </svg>
+      </div>
+
+      <div className="relative mx-auto flex min-h-screen w-full max-w-md items-center justify-center px-6">
+        <div className="w-full space-y-8">
+          {/* Brand */}
+          <div className="flex flex-col items-center gap-3">
+            <div
+              className="relative grid place-items-center"
+              style={{
+                width: 44,
+                height: 44,
+                borderRadius: 10,
+                background: 'var(--hub-ink)',
+                color: 'var(--hub-bg)',
+              }}
+            >
+              <span className="hub-mono font-semibold" style={{ fontSize: 18 }}>
+                M
+              </span>
+              <span
+                className="absolute"
+                style={{
+                  right: -2,
+                  bottom: -2,
+                  width: 8,
+                  height: 8,
+                  borderRadius: 50,
+                  background: 'var(--hub-ok)',
+                  boxShadow: '0 0 0 3px var(--hub-bg)',
+                }}
+              />
+            </div>
+            <div className="text-center">
+              <h1
+                style={{
+                  fontSize: 20,
+                  fontWeight: 600,
+                  letterSpacing: '-0.02em',
+                  color: 'var(--hub-ink)',
+                }}
+              >
+                {dashboardTitle}
+              </h1>
+              <p className="hub-sub" style={{ marginTop: 4 }}>
+                {t('auth.slogan')}
+              </p>
+            </div>
+          </div>
+
+          {/* Login card */}
+          <div
+            className="hub-card"
+            style={{
+              padding: '22px 22px 20px',
+              boxShadow: '0 1px 2px rgba(0,0,0,0.02)',
+            }}
+          >
+            {!passwordLoginDisabled && (
+              <form className="space-y-3" onSubmit={handleSubmit}>
+                <div>
+                  <label
+                    htmlFor="username"
+                    className="hub-sect block"
+                    style={{ marginBottom: 6 }}
+                  >
+                    {t('auth.username')}
+                  </label>
+                  <input
+                    id="username"
+                    name="username"
+                    type="text"
+                    autoComplete="username"
+                    required
+                    className="hub-input"
+                    placeholder={t('auth.username')}
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="password"
+                    className="hub-sect block"
+                    style={{ marginBottom: 6 }}
+                  >
+                    {t('auth.password')}
+                  </label>
+                  <input
+                    id="password"
+                    name="password"
+                    type="password"
+                    autoComplete={registering ? 'new-password' : 'current-password'}
+                    minLength={registering ? 8 : undefined}
+                    required
+                    className="hub-input"
+                    placeholder={t('auth.password')}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                  />
+                </div>
+
+                {registering && (
+                  <div>
+                    <p className="hub-sub mb-3">{t('auth.passwordStrengthHint')}</p>
+                    <label htmlFor="confirmPassword" className="hub-sect block mb-1.5">
+                      {t('auth.confirmPassword')}
+                    </label>
+                    <input
+                      id="confirmPassword"
+                      name="confirmPassword"
+                      type="password"
+                      autoComplete="new-password"
+                      required
+                      className="hub-input"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                    />
+                  </div>
+                )}
+
+                {captcha?.enabled && !registering && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="captcha" className="hub-sect block" style={{ marginBottom: 6 }}>
+                      {t('captcha.label')}
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={loadCaptcha}
+                        title={t('captcha.refresh')}
+                        className="flex-shrink-0 overflow-hidden rounded-md"
+                        style={{
+                          border: '1px solid var(--hub-line-2)',
+                          background: '#fff',
+                          lineHeight: 0,
+                          padding: 0,
+                          cursor: 'pointer',
+                        }}
+                        dangerouslySetInnerHTML={captcha.svg ? { __html: captcha.svg } : undefined}
+                      />
+                      <input
+                        id="captcha"
+                        name="captchaCode"
+                        type="text"
+                        autoComplete="off"
+                        maxLength={8}
+                        className="hub-input flex-1 hub-mono"
+                        style={{ letterSpacing: '0.2em' }}
+                        placeholder={t('captcha.placeholder')}
+                        value={captchaCode}
+                        onChange={(e) => setCaptchaCode(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {banSeconds !== null && banSeconds > 0 && (
+                  <div
+                    role="alert"
+                    className="flex items-center gap-2"
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 7,
+                      border: '1px solid oklch(0.85 0.1 25)',
+                      background: 'oklch(0.97 0.03 25)',
+                      color: 'oklch(0.4 0.18 25)',
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <AlertCircle size={13} className="flex-shrink-0" />
+                    <span>{`${t('api.errors.ip_banned')} ${Math.ceil(banSeconds / 60)} ${t('api.errors.minutes')}`}</span>
+                  </div>
+                )}
+
+                {formError && (
+                  <div role="alert"
+                    className="flex items-center gap-2"
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 7,
+                      border: '1px solid oklch(0.85 0.1 25)',
+                      background: 'oklch(0.97 0.03 25)',
+                      color: 'oklch(0.4 0.18 25)',
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <AlertCircle size={13} className="flex-shrink-0" />
+                    <span>{formError}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading || (banSeconds !== null && banSeconds > 0)}
+                  className="hub-btn primary w-full justify-center"
+                  style={{ height: 34 }}
+                >
+                  {loading
+                    ? t('common.loading')
+                    : t(registering ? 'auth.createAccount' : 'auth.login')}
+                </button>
+                {allowRegistration && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    className="hub-btn w-full justify-center"
+                    onClick={() => {
+                      setRegistering(!registering);
+                      setError(null);
+                      setPassword('');
+                      setConfirmPassword('');
+                    }}
+                  >
+                    {t(registering ? 'auth.backToLogin' : 'auth.createAccount')}
+                  </button>
+                )}
+              </form>
+            )}
+
+            {showAlternatives && (
+              <div className={passwordLoginDisabled ? 'space-y-3' : 'mt-5 space-y-3'}>
+                {!passwordLoginDisabled && (
+                  <div className="flex items-center gap-3">
+                    <div className="h-px flex-1" style={{ background: 'var(--hub-line)' }} />
+                    <span
+                      className="hub-sect"
+                      style={{ textTransform: 'uppercase', letterSpacing: '0.08em' }}
+                    >
+                      {t('auth.orContinue')}
+                    </span>
+                    <div className="h-px flex-1" style={{ background: 'var(--hub-line)' }} />
+                  </div>
+                )}
+
+                {socialError && (
+                  <div
+                    role="alert"
+                    className="flex items-center gap-2"
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 7,
+                      border: '1px solid oklch(0.85 0.1 25)',
+                      background: 'oklch(0.97 0.03 25)',
+                      color: 'oklch(0.4 0.18 25)',
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <AlertCircle size={13} className="flex-shrink-0" />
+                    <span>{socialError}</span>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  {showPasskey && (
+                    <button
+                      type="button"
+                      onClick={handlePasskeyLogin}
+                      disabled={socialLoading !== null || loading}
+                      className="hub-btn w-full justify-center"
+                      style={{ height: 34 }}
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      {socialLoading === 'passkey'
+                        ? t('auth.loggingIn')
+                        : t('auth.loginWithPasskey')}
+                    </button>
+                  )}
+                  {socialProviders.google && (
+                    <button
+                      type="button"
+                      onClick={() => handleSocialLogin('google')}
+                      disabled={socialLoading !== null}
+                      className="hub-btn w-full justify-center"
+                      style={{ height: 34 }}
+                    >
+                      {socialLoading === 'google'
+                        ? t('auth.loggingIn')
+                        : t('auth.loginWithGoogle')}
+                    </button>
+                  )}
+                  {socialProviders.github && (
+                    <button
+                      type="button"
+                      onClick={() => handleSocialLogin('github')}
+                      disabled={socialLoading !== null}
+                      className="hub-btn w-full justify-center"
+                      style={{
+                        height: 34,
+                        background: 'var(--hub-ink)',
+                        color: 'var(--hub-bg)',
+                        borderColor: 'var(--hub-ink)',
+                      }}
+                    >
+                      <GitHubIcon className="h-3.5 w-3.5" />
+                      {socialLoading === 'github'
+                        ? t('auth.loggingIn')
+                        : t('auth.loginWithGithub')}
+                    </button>
+                  )}
+                  {socialProviders.oidc && (
+                    <button
+                      type="button"
+                      onClick={() => handleSocialLogin('oidc')}
+                      disabled={socialLoading !== null}
+                      className="hub-btn w-full justify-center"
+                      style={{ height: 34 }}
+                    >
+                      {socialLoading === 'oidc'
+                        ? t('auth.loggingIn')
+                        : t('auth.loginWithOIDC')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <p
+            className="text-center hub-mono"
+            style={{ fontSize: 11, color: 'var(--hub-ink-3)' }}
+          >
+            v{import.meta.env.PACKAGE_VERSION}
+          </p>
+        </div>
+      </div>
+
+      <DefaultPasswordWarningModal
+        isOpen={showDefaultPasswordWarning}
+        onClose={handleCloseWarning}
+      />
+    </div>
+  );
+};
+
+export default LoginPage;
