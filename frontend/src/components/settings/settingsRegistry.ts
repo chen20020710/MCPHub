@@ -17,6 +17,7 @@ export type SettingsSectionId =
   | 'oauth-server'
   | 'better-auth'
   | 'registration'
+  | 'login-security'
   | 'admin-mcp'
   | 'route-config'
   | 'network-security'
@@ -195,6 +196,26 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     descriptionKey: 'settings.allowRegistrationDescription',
     requiredPermissions: [PERMISSIONS.SETTINGS_SYSTEM_CONFIG],
     keywords: ['register', 'signup', 'registration', 'account', '注册'],
+  },
+  {
+    id: 'login-security',
+    category: 'access',
+    titleKey: 'loginSecurity.title',
+    descriptionKey: 'loginSecurity.description',
+    adminOnly: true,
+    keywords: [
+      'captcha',
+      'login',
+      'ban',
+      'brute force',
+      'ip ban',
+      'rate limit',
+      'security',
+      '验证码',
+      '登录',
+      '封禁',
+      '安全',
+    ],
   },
   {
     id: 'admin-mcp',

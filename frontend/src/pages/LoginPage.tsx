@@ -4,7 +4,8 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { BookOpen, AlertCircle, KeyRound } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { getToken } from '../services/authService';
+import { getToken, getCaptchaChallenge } from '../services/authService';
+import type { CaptchaChallenge } from '../types';
 import { getPublicConfig } from '../services/configService';
 import { createBetterAuthClient, startOidcLogin } from '../services/betterAuthClient';
 import { passkeysSupported } from '../services/passkeyService';
@@ -54,7 +55,12 @@ const LoginPage: React.FC = () => {
   });
   const [oidcProviderId, setOidcProviderId] = useState<string>('oidc');
   const [showDefaultPasswordWarning, setShowDefaultPasswordWarning] = useState(false);
-  const { login, loginWithPasskey, register, auth } = useAuth();
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
+  const [captcha, setCaptcha] = useState<CaptchaChallenge | null>(null);
+  const [captchaCode, setCaptchaCode] = useState('');
+  const [banSeconds, setBanSeconds] = useState<number | null>(null);
+  const { login, loginWithMfa, loginWithPasskey, register, auth } = useAuth();
   const [passkeySupport] = useState(passkeysSupported);
   const location = useLocation();
   const navigate = useNavigate();
@@ -139,6 +145,27 @@ const LoginPage: React.FC = () => {
     loadAuthProviders();
   }, []);
 
+  const loadCaptcha = useCallback(async () => {
+    if (passwordLoginDisabled) return;
+    const challenge = await getCaptchaChallenge();
+    setCaptcha(challenge);
+    setCaptchaCode('');
+  }, [passwordLoginDisabled]);
+
+  // Fetch a fresh captcha whenever the login form is shown (not registering).
+  useEffect(() => {
+    if (!registering) loadCaptcha();
+  }, [registering, loadCaptcha]);
+
+  // Countdown while the client IP is banned.
+  useEffect(() => {
+    if (banSeconds === null || banSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setBanSeconds((prev) => (prev === null ? null : Math.max(0, prev - 1)));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [banSeconds]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -158,15 +185,38 @@ const LoginPage: React.FC = () => {
         if (await register(username, password)) redirectAfterLogin();
         return;
       }
-      const result = await login(username, password);
+      if (captcha?.enabled && !captchaCode.trim()) {
+        setError(t('captcha.required'));
+        setLoading(false);
+        return;
+      }
+      const result = await login(
+        username,
+        password,
+        captcha?.enabled
+          ? { captchaId: captcha.captchaId, captchaCode: captchaCode.trim() }
+          : undefined,
+      );
       if (result.success) {
+        if (result.mfaRequired && result.mfaToken) {
+          setMfaToken(result.mfaToken);
+          setMfaCode('');
+          return;
+        }
         if (result.isUsingDefaultPassword) setShowDefaultPasswordWarning(true);
         else redirectAfterLogin();
       } else {
         const message = result.message;
+        if (result.banned && typeof result.banRemainingSeconds === 'number') {
+          setBanSeconds(result.banRemainingSeconds);
+        }
         setError(
-          isServerUnavailableError(message) ? t('auth.serverUnavailable') : t('auth.loginFailed'),
+          isServerUnavailableError(message)
+            ? t('auth.serverUnavailable')
+            : message || t('auth.loginFailed'),
         );
+        // The captcha challenge is single-use on the server; grab a fresh one.
+        loadCaptcha();
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : undefined;
@@ -243,11 +293,83 @@ const LoginPage: React.FC = () => {
     redirectAfterLogin();
   };
 
+  const handleVerifyMfa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mfaToken) return;
+    setError(null);
+    setLoading(true);
+    try {
+      const result = await loginWithMfa(mfaToken, mfaCode.trim());
+      if (result.success) {
+        redirectAfterLogin();
+        return;
+      }
+      setError(result.message || t('auth.loginFailed'));
+    } catch {
+      setError(t('auth.loginError'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  if (mfaToken) {
+    return (
+      <div
+        className="relative flex min-h-screen w-full items-center justify-center px-6"
+        style={{ background: 'var(--hub-bg)', color: 'var(--hub-ink)' }}
+      >
+        <form
+          onSubmit={handleVerifyMfa}
+          className="w-full max-w-sm space-y-4 p-6"
+          style={{
+            border: '1px solid var(--hub-line-2)',
+            borderRadius: 12,
+            background: 'var(--hub-surface)',
+          }}
+        >
+          <div className="space-y-1 text-center">
+            <h1 style={{ fontSize: 18, fontWeight: 600 }}>多因子验证</h1>
+            <p style={{ fontSize: 13, color: 'var(--hub-ink-2)' }}>
+              请输入身份验证器中的 6 位动态码，或使用一次性备份码。
+            </p>
+          </div>
+          <input
+            className="hub-input w-full text-center hub-mono"
+            style={{ letterSpacing: '0.3em' }}
+            value={mfaCode}
+            onChange={(e) => setMfaCode(e.target.value)}
+            placeholder="6 位动态码 / 备份码"
+            autoFocus
+          />
+          {error && (
+            <p style={{ fontSize: 13, color: 'var(--hub-danger)' }}>{error}</p>
+          )}
+          <button type="submit" className="hub-btn hub-btn-primary w-full" disabled={loading}>
+            {loading ? '验证中…' : '验证并登录'}
+          </button>
+          <button
+            type="button"
+            className="w-full"
+            style={{ fontSize: 13, color: 'var(--hub-ink-2)' }}
+            onClick={() => {
+              setMfaToken(null);
+              setMfaCode('');
+              setError(null);
+            }}
+          >
+            返回账号登录
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div
       className="relative min-h-screen w-full overflow-hidden"
       style={{ background: 'var(--hub-bg)', color: 'var(--hub-ink)' }}
     >
+      {/* Top-right controls */}
       {/* Top-end controls (top-right in LTR, top-left in RTL) */}
       <div className="absolute top-3 end-4 z-20 flex items-center gap-1">
         <a
@@ -400,6 +522,60 @@ const LoginPage: React.FC = () => {
                   </div>
                 )}
 
+                {captcha?.enabled && !registering && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="captcha" className="hub-sect block" style={{ marginBottom: 6 }}>
+                      {t('captcha.label')}
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        id="captcha"
+                        name="captchaCode"
+                        type="text"
+                        autoComplete="off"
+                        maxLength={8}
+                        className="hub-input flex-1 hub-mono"
+                        style={{ letterSpacing: '0.2em' }}
+                        placeholder={t('captcha.placeholder')}
+                        value={captchaCode}
+                        onChange={(e) => setCaptchaCode(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        onClick={loadCaptcha}
+                        title={t('captcha.refresh')}
+                        className="flex-shrink-0 overflow-hidden rounded-md"
+                        style={{
+                          border: '1px solid var(--hub-line-2)',
+                          background: '#fff',
+                          lineHeight: 0,
+                          padding: 0,
+                          cursor: 'pointer',
+                        }}
+                        dangerouslySetInnerHTML={captcha.svg ? { __html: captcha.svg } : undefined}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {banSeconds !== null && banSeconds > 0 && (
+                  <div
+                    role="alert"
+                    className="flex items-center gap-2"
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 7,
+                      border: '1px solid oklch(0.85 0.1 25)',
+                      background: 'oklch(0.97 0.03 25)',
+                      color: 'oklch(0.4 0.18 25)',
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <AlertCircle size={13} className="flex-shrink-0" />
+                    <span>{`${t('api.errors.ip_banned')} ${Math.ceil(banSeconds / 60)} ${t('api.errors.minutes')}`}</span>
+                  </div>
+                )}
+
                 {formError && (
                   <div role="alert"
                     className="flex items-center gap-2"
@@ -419,7 +595,7 @@ const LoginPage: React.FC = () => {
 
                 <button
                   type="submit"
-                  disabled={loading}
+                  disabled={loading || (banSeconds !== null && banSeconds > 0)}
                   className="hub-btn primary w-full justify-center"
                   style={{ height: 34 }}
                 >

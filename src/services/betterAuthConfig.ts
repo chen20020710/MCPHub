@@ -285,6 +285,8 @@ export const isApiAuthExemptPath = (
   return (
     reqPath === '/auth/login' ||
     reqPath === '/auth/register' ||
+    reqPath === '/auth/captcha' ||
+    reqPath === '/auth/mfa/verify' ||
     reqPath === '/auth/passkey/options' ||
     reqPath === '/auth/passkey/login' ||
     (betterAuthApiPath !== null && reqPath.startsWith(betterAuthApiPath)) ||

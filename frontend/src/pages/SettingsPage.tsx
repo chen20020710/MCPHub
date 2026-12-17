@@ -33,6 +33,7 @@ import BearerKeysSection from '@/components/settings/BearerKeysSection';
 import OAuthServerSection from '@/components/settings/OAuthServerSection';
 import BetterAuthSection from '@/components/settings/BetterAuthSection';
 import UserRegistrationSection from '@/components/settings/UserRegistrationSection';
+import LoginSecuritySection from '@/components/settings/LoginSecuritySection';
 import AdminMcpSection from '@/components/settings/AdminMcpSection';
 import McpEventsSection from '@/components/settings/McpEventsSection';
 import RoutingNetworkSection from '@/components/settings/RoutingNetworkSection';
@@ -392,6 +393,7 @@ const SettingsPage: React.FC = () => {
                 onDirtyChange={handleDirtyChange}
               />
               <UserRegistrationSection highlightedSection={highlightedSection} />
+              {isAdmin && <LoginSecuritySection highlightedSection={highlightedSection} />}
               <AdminMcpSection highlightedSection={highlightedSection} />
               <McpEventsSection
                 servers={servers}

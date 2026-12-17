@@ -41,6 +41,7 @@ const ACCOUNT_ICON_MAP: Partial<Record<NavIconId, React.ReactNode>> = {
   passkeys: <Fingerprint className="h-4 w-4 shrink-0" aria-hidden="true" />,
   oauthApplications: <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />,
   changePassword: <KeyRound className="h-4 w-4 shrink-0" aria-hidden="true" />,
+  mfa: <ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />,
 };
 
 const MENU_ITEM_CLASS =

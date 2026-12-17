@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useRef, useEffect, ReactNode } from 'react';
-import { AuthState } from '../types';
+import { AuthState, AuthResponse } from '../types';
 import * as authService from '../services/authService';
 import { getPublicConfig } from '../services/configService';
 import { signInWithPasskey, type PasskeySignInResult } from '../services/passkeyService';
@@ -18,13 +18,16 @@ const AuthContext = createContext<{
   login: (
     username: string,
     password: string,
-  ) => Promise<{ success: boolean; isUsingDefaultPassword?: boolean; message?: string }>;
+    extra?: { captchaId?: string; captchaCode?: string },
+  ) => Promise<AuthResponse>;
+  loginWithMfa: (mfaToken: string, code: string) => Promise<AuthResponse>;
   loginWithPasskey: () => Promise<PasskeySignInResult>;
   register: (username: string, password: string, isAdmin?: boolean) => Promise<boolean>;
   logout: () => Promise<void>;
 }>({
   auth: initialState,
   login: async () => ({ success: false }),
+  loginWithMfa: async () => ({ success: false }),
   loginWithPasskey: async () => ({ success: false }),
   register: async () => false,
   logout: async () => {},
@@ -134,9 +137,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const login = async (
     username: string,
     password: string,
-  ): Promise<{ success: boolean; isUsingDefaultPassword?: boolean; message?: string }> => {
+    extra?: { captchaId?: string; captchaCode?: string },
+  ): Promise<AuthResponse> => {
     try {
-      const response = await authService.login({ username, password });
+      const response = await authService.login({ username, password, ...extra });
 
       if (response.success && response.token && response.user) {
         setAuth({
@@ -146,23 +150,62 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           error: null,
         });
         return {
+          ...response,
           success: true,
           isUsingDefaultPassword: response.isUsingDefaultPassword,
         };
-      } else {
-        setAuth({
-          ...initialState,
-          loading: false,
-          error: response.message || 'Authentication failed',
-        });
-        return { success: false, message: response.message };
       }
+
+      // Password step passed but TOTP MFA is required to finish signing in.
+      // This is not an authentication failure, so surface the mfa fields.
+      if (response.success && response.mfaRequired) {
+        setAuth({ ...initialState, loading: false, error: null });
+        return response;
+      }
+
+      setAuth({
+        ...initialState,
+        loading: false,
+        error: response.message || 'Authentication failed',
+      });
+      return {
+        ...response,
+        success: false,
+        message: response.message || 'Authentication failed',
+      };
     } catch (error) {
       setAuth({
         ...initialState,
         loading: false,
         error: 'Authentication failed',
       });
+      return { success: false, message: error instanceof Error ? error.message : undefined };
+    }
+  };
+
+  // Complete the second login step (TOTP) and mark the session authenticated.
+  // Without this the token would be stored but the app would still believe the
+  // user is signed out, bouncing them back to the login page.
+  const loginWithMfa = async (mfaToken: string, code: string): Promise<AuthResponse> => {
+    try {
+      const response = await authService.verifyLoginMfa(mfaToken, code);
+
+      if (response.success && response.user) {
+        setAuth({
+          isAuthenticated: true,
+          loading: false,
+          user: response.user,
+          error: null,
+        });
+        return response;
+      }
+
+      return {
+        ...response,
+        success: false,
+        message: response.message || 'MFA verification failed',
+      };
+    } catch (error) {
       return { success: false, message: error instanceof Error ? error.message : undefined };
     }
   };
@@ -226,7 +269,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   return (
-    <AuthContext.Provider value={{ auth, login, loginWithPasskey, register, logout }}>
+    <AuthContext.Provider value={{ auth, login, loginWithMfa, loginWithPasskey, register, logout }}>
       {children}
     </AuthContext.Provider>
   );

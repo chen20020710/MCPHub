@@ -38,6 +38,8 @@ export type NavIconId =
   | 'passkeys'
   | 'oauthApplications'
   | 'changePassword'
+  | 'playground'
+  | 'mfa'
   | 'extension';
 
 export type NavAccessRule =
@@ -128,6 +130,13 @@ export const SIDEBAR_SECTIONS: NavSectionMeta[] = [
         labelKey: 'nav.market',
         icon: 'market',
         access: 'viewMarket',
+      },
+      {
+        id: 'playground',
+        path: '/playground',
+        labelKey: 'nav.playground',
+        icon: 'playground',
+        access: 'authenticated',
       },
     ],
   },
@@ -222,6 +231,13 @@ export const ACCOUNT_MENU_ITEMS: AccountMenuItemMeta[] = [
     matchPath: '/oauth-applications',
     labelKey: 'oauthApprovals.title',
     icon: 'oauthApplications',
+  },
+  {
+    id: 'mfa',
+    path: '/mfa',
+    matchPath: '/mfa',
+    labelKey: 'mfa.title',
+    icon: 'mfa',
   },
   {
     id: 'change-password',

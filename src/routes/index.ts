@@ -130,7 +130,22 @@ import {
   listDiscoveryTags,
   getMarketplaceWellKnown,
 } from '../controllers/discoveryController.js';
-import { login, register, getCurrentUser, changePassword } from '../controllers/authController.js';
+import {
+  login,
+  register,
+  getCurrentUser,
+  changePassword,
+  verifyLoginMfa,
+  getMfaStatus,
+  startMfaSetup,
+  enableMfa,
+  disableMfa,
+} from '../controllers/authController.js';
+import {
+  getCaptcha,
+  getSecuritySettings,
+  updateSecuritySettings,
+} from '../controllers/securityController.js';
 import { getAllLogs, clearLogs, streamLogs } from '../controllers/logController.js';
 import {
   getRuntimeConfig,
@@ -800,6 +815,16 @@ export const initRoutes = async (app: express.Application): Promise<void> => {
     createPasskeyRegistrationOptions,
   );
   authenticatedRouter.post('/auth/passkeys', registerMyPasskey);
+
+  // TOTP multi-factor authentication for the logged-in account
+  authenticatedRouter.get('/auth/mfa/status', getMfaStatus);
+  authenticatedRouter.post('/auth/mfa/setup', startMfaSetup);
+  authenticatedRouter.post('/auth/mfa/enable', enableMfa);
+  authenticatedRouter.post('/auth/mfa/disable', disableMfa);
+
+  // Login-security settings (graphic captcha + per-IP brute-force ban). Admin-only.
+  authenticatedRouter.get('/security/settings', getSecuritySettings);
+  authenticatedRouter.put('/security/settings', updateSecuritySettings);
   authenticatedRouter.delete('/auth/passkeys/:id', deleteMyPasskey);
 
   authenticatedRouter.get('/auth/keys', requireManagementPermission('key.self.read'), getBearerKeys);
@@ -1158,6 +1183,10 @@ export const initRoutes = async (app: express.Application): Promise<void> => {
   authenticatedRouter.get('/better-auth/user', getBetterAuthUser);
   authenticatedRouter.get('/auth/capabilities', getCapabilities);
 
+  // Public graphic captcha challenge issued to the login form. Exempted from
+  // the /api auth gate in isApiAuthExemptPath so it is reachable before login.
+  router.get('/auth/captcha', getCaptcha);
+
   router.post(
     '/auth/login',
     [
@@ -1167,6 +1196,9 @@ export const initRoutes = async (app: express.Application): Promise<void> => {
     authAttemptRateLimiter,
     login,
   );
+
+  // Second step of password login when TOTP MFA is enabled
+  router.post('/auth/mfa/verify', authAttemptRateLimiter, verifyLoginMfa);
 
   router.post(
     '/auth/register',

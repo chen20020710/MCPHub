@@ -737,6 +737,10 @@ export interface AuthState {
 export interface LoginCredentials {
   username: string;
   password: string;
+  /** Graphic captcha challenge id issued by /auth/captcha */
+  captchaId?: string;
+  /** User-entered captcha answer */
+  captchaCode?: string;
 }
 
 export interface RegisterCredentials extends LoginCredentials {
@@ -754,6 +758,29 @@ export interface AuthResponse {
   user?: IUser;
   message?: string;
   isUsingDefaultPassword?: boolean;
+  /** Password step passed but TOTP MFA is required to finish signing in */
+  mfaRequired?: boolean;
+  /** Short-lived token to pass to /auth/mfa/verify */
+  mfaToken?: string;
+  usedBackupCode?: boolean;
+  /** True when the submitted captcha was wrong */
+  captchaError?: boolean;
+  /** True when the client IP is temporarily banned after too many failures */
+  banned?: boolean;
+  /** Seconds remaining on the current IP ban */
+  banRemainingSeconds?: number;
+}
+
+export interface CaptchaChallenge {
+  enabled: boolean;
+  captchaId?: string;
+  svg?: string;
+}
+
+export interface LoginSecuritySettings {
+  captchaEnabled: boolean;
+  maxFailedAttempts: number;
+  banDurationMinutes: number;
 }
 
 // Official Registry types (from registry.modelcontextprotocol.io)

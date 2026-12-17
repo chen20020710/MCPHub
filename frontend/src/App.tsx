@@ -42,6 +42,8 @@ const AuditPage = lazy(() => import('./pages/AuditPage'));
 const PromptsPage = lazy(() => import('./pages/PromptsPage'));
 const ResourcesPage = lazy(() => import('./pages/ResourcesPage'));
 const SkillsPage = lazy(() => import('./pages/SkillsPage'));
+const PlaygroundPage = lazy(() => import('./pages/PlaygroundPage'));
+const MfaPage = lazy(() => import('./pages/MfaPage'));
 
 // Helper component to redirect legacy cloud server routes to the local market page
 const CloudRedirect: React.FC = () => {
@@ -91,6 +93,8 @@ function App() {
                         <Route path="/" element={<DashboardPage />} />
                         <Route path="/oauth-applications" element={<OAuthApprovalsPage />} />
                         <Route path="/passkeys" element={<PasskeysPage />} />
+                        <Route path="/mfa" element={<MfaPage />} />
+                        <Route path="/playground" element={<PlaygroundPage />} />
                         <Route path="/credentials" element={<CredentialsPage />} />
                         <Route element={<ProtectedRoute canAccess={canViewServers} waitForCapabilities={false} />}>
                           <Route path="/servers" element={<ServersPage />} />

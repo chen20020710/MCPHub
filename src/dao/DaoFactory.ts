@@ -13,6 +13,7 @@ import { OAuthClientDao, OAuthClientDaoImpl } from './OAuthClientDao.js';
 import { OAuthTokenDao, OAuthTokenDaoImpl } from './OAuthTokenDao.js';
 import { BearerKeyDao, BearerKeyDaoImpl } from './BearerKeyDao.js';
 import { ActivityDao } from './ActivityDao.js';
+import { ActivityFileDaoImpl } from './ActivityFileDao.js';
 import { AuditDao } from './AuditDao.js';
 import { BuiltinPromptDao, BuiltinPromptDaoImpl } from './BuiltinPromptDao.js';
 import { BuiltinResourceDao, BuiltinResourceDaoImpl } from './BuiltinResourceDao.js';
@@ -61,6 +62,7 @@ export class JsonFileDaoFactory implements DaoFactory {
   private bearerKeyDao: BearerKeyDao | null = null;
   private builtinPromptDao: BuiltinPromptDao | null = null;
   private builtinResourceDao: BuiltinResourceDao | null = null;
+  private activityDao: ActivityDao | null = null;
 
   /**
    * Get singleton instance
@@ -177,6 +179,13 @@ export class JsonFileDaoFactory implements DaoFactory {
     return this.builtinResourceDao;
   }
 
+  getActivityDao(): ActivityDao {
+    if (!this.activityDao) {
+      this.activityDao = new ActivityFileDaoImpl();
+    }
+    return this.activityDao;
+  }
+
   /**
    * Reset all cached DAO instances (useful for testing)
    */
@@ -192,6 +201,7 @@ export class JsonFileDaoFactory implements DaoFactory {
     this.bearerKeyDao = null;
     this.builtinPromptDao = null;
     this.builtinResourceDao = null;
+    this.activityDao = null;
   }
 }
 

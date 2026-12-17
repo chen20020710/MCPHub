@@ -252,10 +252,18 @@ export const executeToolViaOpenAPI = async (req: Request, res: Response): Promis
       },
     };
 
+    // 认证中间件已将凭证解析到 req.bearerKey，这里显式透传给调用链，
+    // 确保活动日志能记录 keyId/keyName，支持按凭据筛选调用详情。
+    const authenticatedKey = (req as any).bearerKey as
+      | { id?: string; name?: string }
+      | undefined;
+
     const extra = {
       sessionId: (req.headers['x-session-id'] as string) || 'openapi-session',
       server: serverName,
       headers: req.headers, // Pass all request headers for potential passthrough
+      ...(authenticatedKey?.id ? { keyId: authenticatedKey.id } : {}),
+      ...(authenticatedKey?.name ? { keyName: authenticatedKey.name } : {}),
     };
 
     const result = await runWithApiRequestContext(req, () =>

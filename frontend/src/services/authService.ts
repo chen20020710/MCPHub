@@ -3,6 +3,7 @@ import {
   LoginCredentials,
   RegisterCredentials,
   ChangePasswordCredentials,
+  CaptchaChallenge,
 } from '../types';
 import { apiPost, apiGet } from '../utils/fetchInterceptor';
 import { getToken, setToken, removeToken } from '../utils/interceptors';
@@ -10,6 +11,17 @@ import { createBetterAuthClient } from './betterAuthClient';
 
 // Export token management functions
 export { getToken, setToken, removeToken };
+
+// Fetch a fresh graphic captcha challenge for the login form.
+export const getCaptchaChallenge = async (): Promise<CaptchaChallenge> => {
+  try {
+    const response = await apiGet<{ success: boolean; data: CaptchaChallenge }>('/auth/captcha');
+    if (response.success && response.data) return response.data;
+    return { enabled: false };
+  } catch {
+    return { enabled: false };
+  }
+};
 
 // Login user
 export const login = async (credentials: LoginCredentials): Promise<AuthResponse> => {
@@ -22,7 +34,15 @@ export const login = async (credentials: LoginCredentials): Promise<AuthResponse
       return response;
     }
 
+    // Password step passed but TOTP MFA is still required. This is not a
+    // failure: pass the challenge through so the login page can show the
+    // second-factor form instead of reporting "unable to sign in".
+    if (response.success && response.mfaRequired) {
+      return response;
+    }
+
     return {
+      ...response,
       success: false,
       message: response.message || 'Login failed',
     };
@@ -31,6 +51,27 @@ export const login = async (credentials: LoginCredentials): Promise<AuthResponse
     return {
       success: false,
       message: error instanceof Error ? error.message : 'An error occurred during login',
+    };
+  }
+};
+
+// Complete password login when TOTP multi-factor authentication is enabled
+export const verifyLoginMfa = async (mfaToken: string, code: string): Promise<AuthResponse> => {
+  try {
+    const response = await apiPost<AuthResponse>('/auth/mfa/verify', { mfaToken, code });
+    if (response.success && response.token) {
+      setToken(response.token);
+      return response;
+    }
+    return {
+      success: false,
+      message: response.message || 'MFA verification failed',
+    };
+  } catch (error) {
+    console.error('MFA verification error', { error });
+    return {
+      success: false,
+      message: error instanceof Error ? error.message : 'An error occurred during MFA verification',
     };
   }
 };

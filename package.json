@@ -99,6 +99,7 @@
     "pgvector": "^0.3.0",
     "postgres": "^3.4.7",
     "prom-client": "^15.1.3",
+    "qrcode": "^1.5.4",
     "quickjs-emscripten": "^0.32.0",
     "redis": "^5.12.1",
     "reflect-metadata": "^0.2.2",

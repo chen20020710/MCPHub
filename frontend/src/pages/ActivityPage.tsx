@@ -35,6 +35,52 @@ const STATUS_OPTIONS: ActivityStatus[] = ['success', 'error'];
 const isValidStatus = (value: string): value is ActivityStatus =>
   STATUS_OPTIONS.includes(value as ActivityStatus);
 
+/** 还原日志文本中的转义换行/制表符，便于阅读 */
+const unescapeLogText = (text: string): string => {
+  if (!text || text.includes('\n')) return text;
+  return text
+    .replace(/\\\\n/g, '\n')
+    .replace(/\\\\t/g, '  ')
+    .replace(/\\n/g, '\n')
+    .replace(/\\t/g, '  ')
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, '\\');
+};
+
+/** 格式化日志输入/输出：去除双重转义、展开 MCP content、JSON 自动缩进 */
+const formatLogPayload = (value: unknown): string => {
+  let data = value;
+  if (typeof data === 'string') {
+    const unescaped = unescapeLogText(data);
+    const trimmed = unescaped.trim();
+    const looksJson =
+      (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+      (trimmed.startsWith('[') && trimmed.endsWith(']'));
+    if (!looksJson) return unescaped;
+    try {
+      data = JSON.parse(trimmed);
+    } catch {
+      return unescaped;
+    }
+  }
+  if (data && typeof data === 'object' && Array.isArray((data as any).content)) {
+    return ((data as any).content as any[])
+      .map((item) => {
+        if (item && item.type === 'text' && typeof item.text === 'string') {
+          return formatLogPayload(item.text);
+        }
+        return JSON.stringify(item, null, 2);
+      })
+      .filter(Boolean)
+      .join('\n\n');
+  }
+  try {
+    return JSON.stringify(data, null, 2);
+  } catch {
+    return String(data);
+  }
+};
+
 const ActivityPage: React.FC = () => {
   const [available, setAvailable] = useState<boolean>();
 
@@ -77,6 +123,8 @@ const ActivityView: React.FC = () => {
   const [searchGroup, setSearchGroup] = useState('');
   const [searchUsername, setSearchUsername] = useState('');
   const [searchKeyName, setSearchKeyName] = useState('');
+  const [searchStartTime, setSearchStartTime] = useState('');
+  const [searchEndTime, setSearchEndTime] = useState('');
 
   // Fetch data
   const fetchData = useCallback(async () => {
@@ -173,6 +221,18 @@ const ActivityView: React.FC = () => {
     if (searchGroup) filters.group = searchGroup;
     if (isAdmin && searchUsername) filters.username = searchUsername;
     if (searchKeyName) filters.keyName = searchKeyName;
+    if (searchStartTime) {
+      const start = new Date(searchStartTime);
+      if (!Number.isNaN(start.getTime())) filters.startDate = start.toISOString();
+    }
+    if (searchEndTime) {
+      const end = new Date(searchEndTime);
+      if (!Number.isNaN(end.getTime())) {
+        // 结束时间精确到分钟：包含该分钟内的全部秒数
+        end.setSeconds(59, 999);
+        filters.endDate = end.toISOString();
+      }
+    }
 
     setAppliedFilters(filters);
     setCurrentPage(1);
@@ -186,6 +246,8 @@ const ActivityView: React.FC = () => {
     setSearchGroup('');
     setSearchUsername('');
     setSearchKeyName('');
+    setSearchStartTime('');
+    setSearchEndTime('');
     setAppliedFilters({});
     setCurrentPage(1);
   };
@@ -527,6 +589,34 @@ const ActivityView: React.FC = () => {
               </datalist>
             )}
           </div>
+          <div className="flex-1 min-w-[170px]">
+            <label className="sr-only" htmlFor="activity-start-time">
+              {t('activity.startTime')}
+            </label>
+            <input
+              id="activity-start-time"
+              type="datetime-local"
+              step={60}
+              value={searchStartTime}
+              onChange={(e) => setSearchStartTime(e.target.value)}
+              className="hub-input"
+              title={t('activity.startTime')}
+            />
+          </div>
+          <div className="flex-1 min-w-[170px]">
+            <label className="sr-only" htmlFor="activity-end-time">
+              {t('activity.endTime')}
+            </label>
+            <input
+              id="activity-end-time"
+              type="datetime-local"
+              step={60}
+              value={searchEndTime}
+              onChange={(e) => setSearchEndTime(e.target.value)}
+              className="hub-input"
+              title={t('activity.endTime')}
+            />
+          </div>
           <div className="flex-shrink-0 flex items-center gap-2">
             <button onClick={handleSearch} className="hub-btn primary whitespace-nowrap">
               <svg
@@ -789,8 +879,8 @@ const ActivityView: React.FC = () => {
                 <label className="block text-sm font-medium text-gray-500 dark:text-gray-400 mb-1">
                   {t('activity.input')}
                 </label>
-                <pre className="bg-gray-100 dark:bg-gray-700 rounded p-3 text-sm overflow-x-auto max-h-64">
-                  {typeof inputData === 'string' ? inputData : JSON.stringify(inputData, null, 2)}
+                <pre className="bg-gray-100 dark:bg-gray-700 rounded p-3 text-sm overflow-auto whitespace-pre-wrap break-words max-h-64 font-mono leading-relaxed">
+                  {formatLogPayload(inputData)}
                 </pre>
               </div>
             )}
@@ -800,10 +890,8 @@ const ActivityView: React.FC = () => {
                 <label className="block text-sm font-medium text-gray-500 dark:text-gray-400 mb-1">
                   {t('activity.output')}
                 </label>
-                <pre className="bg-gray-100 dark:bg-gray-700 rounded p-3 text-sm overflow-x-auto max-h-64">
-                  {typeof outputData === 'string'
-                    ? outputData
-                    : JSON.stringify(outputData, null, 2)}
+                <pre className="bg-gray-100 dark:bg-gray-700 rounded p-3 text-sm overflow-auto whitespace-pre-wrap break-words max-h-64 font-mono leading-relaxed">
+                  {formatLogPayload(outputData)}
                 </pre>
               </div>
             )}

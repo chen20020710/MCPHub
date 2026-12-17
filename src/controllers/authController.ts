@@ -27,15 +27,41 @@ import {
   extractSafeAuditErrorCode,
   recordLoginAuditEvent,
 } from '../services/auditService.js';
+import { mfaService } from '../services/mfaService.js';
+import { securityService } from '../services/securityService.js';
 
 const dataService: DataService = getDataService();
 
 const TOKEN_EXPIRY = DASHBOARD_TOKEN_EXPIRY;
 
+const banResponse = (
+  res: Response,
+  remainingSeconds: number,
+  t: (key: string) => string,
+): void => {
+  const minutes = Math.max(1, Math.ceil(remainingSeconds / 60));
+  res.status(403).json({
+    success: false,
+    banned: true,
+    banRemainingSeconds: remainingSeconds,
+    message:
+      (t('api.errors.ip_banned') || 'Too many failed attempts. Please try again in') +
+      ` ${minutes} ${t('api.errors.minutes') || 'minute(s)'}`,
+  });
+};
+
 // Login user
 export const login = async (req: Request, res: Response): Promise<void> => {
   // Get translation function from request
   const t = (req as any).t;
+  const clientIp = securityService.getClientIp(req);
+
+  // Per-IP brute-force ban runs before any credential work.
+  const ban = securityService.getBanState(clientIp);
+  if (ban.banned) {
+    banResponse(res, ban.remainingSeconds, t);
+    return;
+  }
 
   if ((await getBetterAuthRuntimeConfig()).disablePasswordLogin) {
     res.status(403).json({ success: false, message: t('api.errors.password_login_disabled') });
@@ -53,7 +79,25 @@ export const login = async (req: Request, res: Response): Promise<void> => {
     return;
   }
 
-  const { username, password } = req.body;
+  const { username, password, captchaId, captchaCode } = req.body;
+
+  // Graphic captcha gate (configurable via settings). A wrong captcha also
+  // counts toward the per-IP failure budget to prevent captcha brute-forcing.
+  if (securityService.isCaptchaEnabled()) {
+    if (!securityService.verifyCaptcha(captchaId, captchaCode)) {
+      const after = securityService.recordFailedAttempt(clientIp);
+      if (after.banned) {
+        banResponse(res, after.remainingSeconds, t);
+        return;
+      }
+      res.status(401).json({
+        success: false,
+        captchaError: true,
+        message: t('api.errors.invalid_captcha') || 'Invalid captcha code',
+      });
+      return;
+    }
+  }
 
   try {
     if (typeof username !== 'string') {
@@ -97,6 +141,11 @@ export const login = async (req: Request, res: Response): Promise<void> => {
         outcome: 'failure',
         reason: 'unknown_user',
       });
+      const after = securityService.recordFailedAttempt(clientIp);
+      if (after.banned) {
+        banResponse(res, after.remainingSeconds, t);
+        return;
+      }
       res.status(401).json({
         success: false,
         message: t('api.errors.invalid_credentials'),
@@ -110,6 +159,11 @@ export const login = async (req: Request, res: Response): Promise<void> => {
         reason: 'account_disabled',
         verifiedTargetUsername: user.username,
       });
+      const after = securityService.recordFailedAttempt(clientIp);
+      if (after.banned) {
+        banResponse(res, after.remainingSeconds, t);
+        return;
+      }
       res.status(401).json({
         success: false,
         message: t('api.errors.invalid_credentials'),
@@ -127,10 +181,27 @@ export const login = async (req: Request, res: Response): Promise<void> => {
         reason: 'invalid_password',
         verifiedTargetUsername: user.username,
       });
+      const after = securityService.recordFailedAttempt(clientIp);
+      if (after.banned) {
+        banResponse(res, after.remainingSeconds, t);
+        return;
+      }
       res.status(401).json({
         success: false,
         message: t('api.errors.invalid_credentials'),
       });
+      return;
+    }
+
+    // Password correct: clear the failure counter for this IP.
+    securityService.resetFailedAttempts(clientIp);
+
+    // Password passed but the account has TOTP MFA enabled: require the second factor.
+    if (mfaService.isEnabled(user.username)) {
+      const mfaToken = jwt.sign({ purpose: 'mfa', username: user.username }, JWT_SECRET, {
+        expiresIn: '5m',
+      } as any);
+      res.json({ success: true, mfaRequired: true, mfaToken });
       return;
     }
 
@@ -265,6 +336,128 @@ export const getCurrentUser = (req: Request, res: Response): void => {
     logger.error('Get current user error:', error);
     res.status(500).json({ success: false, message: 'Server error' });
   }
+};
+
+/**
+ * Second login step: verify a TOTP code (or one-time backup code) against the
+ * short-lived mfaToken issued by `login`, then issue the dashboard token.
+ */
+export const verifyLoginMfa = async (req: Request, res: Response): Promise<void> => {
+  const t = (req as any).t;
+  const { mfaToken, code } = req.body || {};
+  if (!mfaToken || !code) {
+    res.status(400).json({ success: false, message: 'mfaToken and code are required' });
+    return;
+  }
+
+  let payload: any;
+  try {
+    payload = jwt.verify(String(mfaToken), JWT_SECRET);
+  } catch {
+    res.status(401).json({ success: false, message: 'MFA session expired, please login again' });
+    return;
+  }
+  if (!payload || payload.purpose !== 'mfa' || !payload.username) {
+    res.status(401).json({ success: false, message: 'Invalid MFA session' });
+    return;
+  }
+
+  try {
+    const user = await findUserByUsername(payload.username);
+    if (!user || user.disabled) {
+      res.status(401).json({ success: false, message: 'Invalid user' });
+      return;
+    }
+
+    const verified = mfaService.verify(user.username, String(code));
+    if (!verified.ok) {
+      res.status(401).json({ success: false, message: 'Invalid verification code' });
+      return;
+    }
+
+    const token = signDashboardToken(user);
+    await recordLoginAuditEvent(req, {
+      outcome: 'success',
+      verifiedUsername: user.username,
+    });
+    res.json({
+      success: true,
+      message: t ? t('api.success.login_successful') : 'Login successful',
+      token,
+      user: {
+        username: user.username,
+        isAdmin: user.isAdmin,
+        allowStdioInstall: Boolean(user.allowStdioInstall),
+        permissions: dataService.getPermissions(user),
+      },
+      usedBackupCode: verified.usedBackupCode === true,
+    });
+  } catch (error) {
+    logger.error('MFA verification error:', error);
+    res.status(500).json({ success: false, message: 'Server error' });
+  }
+};
+
+/** Current TOTP MFA state for the logged-in account */
+export const getMfaStatus = (req: Request, res: Response): void => {
+  const username = (req as any).user?.username;
+  res.json({ success: true, data: { enabled: !!username && mfaService.isEnabled(username) } });
+};
+
+/** Start enrollment: generate a secret and otpauth URI (not yet enabled) */
+export const startMfaSetup = (req: Request, res: Response): void => {
+  const username = (req as any).user?.username;
+  if (!username) {
+    res.status(401).json({ success: false, message: 'Unauthorized' });
+    return;
+  }
+  if (mfaService.isEnabled(username)) {
+    res.status(400).json({ success: false, message: 'MFA is already enabled' });
+    return;
+  }
+  try {
+    res.json({ success: true, data: mfaService.beginSetup(username) });
+  } catch (error) {
+    logger.error('MFA setup error:', error);
+    res.status(500).json({ success: false, message: 'Failed to start MFA setup' });
+  }
+};
+
+/** Confirm enrollment with a code and return one-time backup codes */
+export const enableMfa = (req: Request, res: Response): void => {
+  const username = (req as any).user?.username;
+  const { code } = req.body || {};
+  if (!username) {
+    res.status(401).json({ success: false, message: 'Unauthorized' });
+    return;
+  }
+  if (!code) {
+    res.status(400).json({ success: false, message: 'Verification code is required' });
+    return;
+  }
+  const result = mfaService.enable(username, String(code));
+  if (!result.ok) {
+    res.status(400).json({ success: false, message: 'Invalid verification code' });
+    return;
+  }
+  res.json({ success: true, data: { backupCodes: result.backupCodes } });
+};
+
+/** Disable MFA after re-verifying the account password */
+export const disableMfa = async (req: Request, res: Response): Promise<void> => {
+  const username = (req as any).user?.username;
+  const { password } = req.body || {};
+  if (!username) {
+    res.status(401).json({ success: false, message: 'Unauthorized' });
+    return;
+  }
+  const user = await findUserByUsername(username);
+  if (!user || !(await verifyPassword(String(password || ''), user.password))) {
+    res.status(400).json({ success: false, message: 'Password is incorrect' });
+    return;
+  }
+  mfaService.disable(username);
+  res.json({ success: true });
 };
 
 // Change password

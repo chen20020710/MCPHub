@@ -59,3 +59,10 @@ temp-test-config/
 
 # Local GitHub coordinator state (never commit)
 .agents/state/
+
+# Local pnpm store used for offline/sandboxed installs (never commit)
+.pnpm-store/
+
+# Local build/deploy artifacts (never commit)
+mcphub-deploy.tar.gz
+*.tar.gz

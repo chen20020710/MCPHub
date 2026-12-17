@@ -6,6 +6,7 @@ import {
   Blocks,
   ClipboardList,
   FileText,
+  FlaskConical,
   LayoutGrid,
   MessageSquare,
   Puzzle,
@@ -52,6 +53,7 @@ const SIDEBAR_ICON_MAP: Partial<Record<NavIconId, React.ReactNode>> = {
   audit: <ClipboardList className="h-4 w-4" aria-hidden="true" />,
   logs: <ScrollText className="h-4 w-4" aria-hidden="true" />,
   settings: <SettingsIcon className="h-4 w-4" aria-hidden="true" />,
+  playground: <FlaskConical className="h-4 w-4" aria-hidden="true" />,
   extension: <Puzzle className="h-4 w-4" aria-hidden="true" />,
 };
 
