@@ -1,0 +1,122 @@
+# MCPHub Gateway (secondary development fork) - Kubernetes deployment
+#
+# Storage follows the same pattern used by the other services on this cluster
+# (maxkb / zabbix):
+#   1. Static hostPath PV with persistentVolumeReclaimPolicy: Retain
+#      — data survives PVC deletion at /data/k8s/mcphub/data on the node.
+#   2. The PVC uses storageClassName: "" so it binds to that static PV instead
+#      of the local-path provisioner (whose default reclaim policy is Delete).
+#   3. The Deployment pins the pod to the node holding the hostPath data via
+#      nodeSelector, because the volume is node-local.
+#
+# Usage:
+#   kubectl apply -f k8s/mcphub.yaml
+# Access:
+#   http://<any-node-ip>:31080
+#
+# Adjust nodeSelector, hostPath and ADMIN_PASSWORD for your environment.
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: mcphub-data-pv
+  labels:
+    app: mcphub
+spec:
+  capacity:
+    storage: 20Gi
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain   # keep data after the PVC is deleted
+  storageClassName: ""                    # no class: static binding with the PVC below
+  hostPath:
+    path: /data/k8s/mcphub/data
+    type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mcphub
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mcphub-data
+  namespace: mcphub
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ""                    # do not use the local-path provisioner
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcphub
+  namespace: mcphub
+  labels:
+    app: mcphub
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate                        # RWO volume: never run two pods on it
+  selector:
+    matchLabels:
+      app: mcphub
+  template:
+    metadata:
+      labels:
+        app: mcphub
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: k8s-node-23125
+      containers:
+        - name: mcphub
+          image: mcphub:1.1.0
+          imagePullPolicy: IfNotPresent    # image is loaded on the node via docker load
+          ports:
+            - containerPort: 3000
+          env:
+            - name: NODE_ENV
+              value: production
+            - name: MCPHUB_SETTING_PATH
+              value: /app/data/mcp_settings.json
+            - name: ADMIN_PASSWORD
+              value: "McpHub@2026"         # only seeds the admin user on first start
+            - name: NPM_REGISTRY
+              value: https://registry.npmmirror.com
+          volumeMounts:
+            - name: data
+              mountPath: /app/data
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 3000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 3000
+            initialDelaySeconds: 40
+            periodSeconds: 20
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: mcphub-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcphub
+  namespace: mcphub
+spec:
+  type: NodePort
+  selector:
+    app: mcphub
+  ports:
+    - port: 3000
+      targetPort: 3000
+      nodePort: 31080
