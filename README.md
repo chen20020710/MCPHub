@@ -6,7 +6,7 @@ additional enterprise-grade security and observability features.
 
 | | |
 | --- | --- |
-| **Current version** | `v1.1.0` (this fork) |
+| **Current version** | `v1.1.1` (this fork) |
 | **Upstream base** | MCPHub `v1.3.9+` (`295a7114`) — [samanhappy/mcphub](https://github.com/samanhappy/mcphub) |
 | **Repository** | [chen20020710/MCPHub](https://github.com/chen20020710/MCPHub) |
 | **Maintenance** | Actively maintained fork with its own release line |
@@ -52,10 +52,11 @@ playground — see [Added in this fork](#added-in-this-fork) below.
 
 ### Version history
 
-Current fork release: **`v1.1.0`** (upstream base: MCPHub `v1.3.9+`).
+Current fork release: **`v1.1.1`** (upstream base: MCPHub `v1.3.9+`).
 
 | Version | Highlights |
 | --- | --- |
+| `v1.1.1` | Release build: the dashboard and login page now report the packaged version (`v1.1.1`) instead of the `dev` placeholder. |
 | `v1.1.0` | Rebased on upstream `v1.3.9+`: same feature set re-applied on the latest gateway code — TOTP MFA, captcha + IP ban, file-mode activity log, playground, and a market catalog backed by the official MCP Registry. |
 | `v1.0.0` | Initial secondary-development release: TOTP multi-factor authentication, login captcha with configurable per-IP brute-force ban, file-backed activity log (input/output, credential and minute-precise time filtering), MCP Playground, captcha input/image layout, and MFA login reliability fixes. |
 

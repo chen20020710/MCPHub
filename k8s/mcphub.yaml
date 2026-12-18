@@ -74,7 +74,7 @@ spec:
         kubernetes.io/hostname: k8s-node-23125
       containers:
         - name: mcphub
-          image: mcphub:1.1.0
+          image: mcphub:1.1.1
           imagePullPolicy: IfNotPresent    # image is loaded on the node via docker load
           ports:
             - containerPort: 3000
